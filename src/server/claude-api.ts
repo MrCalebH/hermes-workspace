@@ -5,6 +5,8 @@
  * Replaces legacy WebSocket connection for the Hermes Workspace fork.
  */
 
+import { stripWorkspaceDirective } from '../lib/workspace-message-scope'
+
 import {
   BEARER_TOKEN,
   CLAUDE_API,
@@ -67,6 +69,12 @@ export type ClaudeConfig = {
   model?: string
   provider?: string
   [key: string]: unknown
+}
+
+function cleanSessionText(value: string | null | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const cleaned = stripWorkspaceDirective(value).replace(/\s+/g, ' ').trim()
+  return cleaned.length > 0 ? cleaned : undefined
 }
 
 // ── Helpers ───────────────────────────────────────────────────────
@@ -312,16 +320,18 @@ export function toChatMessage(
 export function toSessionSummary(
   session: ClaudeSession,
 ): Record<string, unknown> {
+  const cleanTitle = cleanSessionText(session.title)
+  const cleanPreview = cleanSessionText(session.preview)
   return {
     key: session.id,
     friendlyId: session.id,
     kind: 'chat',
     status: session.ended_at ? 'ended' : 'idle',
     model: session.model || '',
-    label: session.title || undefined,
-    title: session.title || undefined,
-    derivedTitle: session.title || session.preview || undefined,
-    preview: session.preview || undefined,
+    label: cleanTitle,
+    title: cleanTitle,
+    derivedTitle: cleanTitle || cleanPreview,
+    preview: cleanPreview,
     tokenCount: (session.input_tokens ?? 0) + (session.output_tokens ?? 0),
     totalTokens: (session.input_tokens ?? 0) + (session.output_tokens ?? 0),
     message_count: session.message_count ?? 0,

@@ -14,12 +14,33 @@ import {
   updateSession,
 } from '../../server/claude-api'
 import { createCapabilityUnavailablePayload } from '@/lib/feature-gates'
+import { stripWorkspaceDirective } from '../../lib/workspace-message-scope'
 import {
   deleteLocalSession,
+  getLocalMessages,
   getLocalSession,
   listLocalSessions,
   updateLocalSessionTitle,
 } from '../../server/local-session-store'
+
+function compactTitle(value: string | null | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const cleaned = stripWorkspaceDirective(value).replace(/\s+/g, ' ').trim()
+  if (!cleaned) return undefined
+  return cleaned.length > 72 ? `${cleaned.slice(0, 71).trimEnd()}…` : cleaned
+}
+
+function deriveLocalSessionTitle(sessionId: string, explicitTitle: string | null): {
+  explicitTitle?: string
+  derivedTitle?: string
+} {
+  const cleanedExplicit = compactTitle(explicitTitle)
+  if (cleanedExplicit) return { explicitTitle: cleanedExplicit, derivedTitle: cleanedExplicit }
+
+  const firstUser = getLocalMessages(sessionId).find((message) => message.role === 'user')
+  const derivedTitle = compactTitle(firstUser?.content)
+  return { derivedTitle }
+}
 
 export const Route = createFileRoute('/api/sessions')({
   server: {
@@ -48,13 +69,16 @@ export const Route = createFileRoute('/api/sessions')({
           const gatewayIds = new Set(gatewaySessions.map((s: any) => s.key || s.id))
           for (const ls of localSessions) {
             if (!gatewayIds.has(ls.id)) {
+              const { explicitTitle, derivedTitle } = deriveLocalSessionTitle(ls.id, ls.title)
               gatewaySessions.push({
                 key: ls.id,
                 id: ls.id,
                 friendlyId: ls.id,
-                title: ls.title || 'Local Chat',
-                label: ls.title || 'Local Chat',
-                derivedTitle: ls.title || 'Local Chat',
+                title: explicitTitle,
+                label: explicitTitle,
+                derivedTitle,
+                titleStatus: explicitTitle || derivedTitle ? 'ready' : 'idle',
+                titleSource: explicitTitle ? 'manual' : derivedTitle ? 'auto' : undefined,
                 startedAt: ls.createdAt,
                 updatedAt: ls.updatedAt,
                 message_count: ls.messageCount,

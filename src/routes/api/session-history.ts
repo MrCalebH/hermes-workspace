@@ -6,6 +6,7 @@
  */
 import { createFileRoute } from '@tanstack/react-router'
 import { json } from '@tanstack/react-start'
+import { stripWorkspaceDirective } from '../../lib/workspace-message-scope'
 import {
   SESSIONS_API_UNAVAILABLE_MESSAGE,
   ensureGatewayProbed,
@@ -13,12 +14,19 @@ import {
   getMessages,
   toChatMessage,
 } from '../../server/claude-api'
-import { resolveSessionKey } from '../../server/session-utils'
-import { isAuthenticated } from '@/server/auth-middleware'
 import {
   getLocalMessages,
   getLocalSession,
 } from '../../server/local-session-store'
+import { resolveSessionKey } from '../../server/session-utils'
+import { isAuthenticated } from '@/server/auth-middleware'
+
+function stripWorkspaceContextFromMessage<T extends { content?: unknown }>(message: T): T {
+  if (typeof message.content !== 'string') return message
+  const content = stripWorkspaceDirective(message.content)
+  if (content === message.content) return message
+  return { ...message, content }
+}
 
 export const Route = createFileRoute('/api/session-history')({
   server: {
@@ -41,7 +49,9 @@ export const Route = createFileRoute('/api/session-history')({
         // Try local store first (in-memory sessions)
         const local = getLocalSession(key)
         if (local) {
-          const messages = getLocalMessages(key).slice(-limit)
+          const messages = getLocalMessages(key)
+            .slice(-limit)
+            .map(stripWorkspaceContextFromMessage)
           return json({ ok: true, messages, sessionKey: key, source: 'local' })
         }
         if (!getGatewayCapabilities().sessions) {
@@ -62,7 +72,9 @@ export const Route = createFileRoute('/api/session-history')({
           const trimmed = rows.slice(-limit)
           return json({
             ok: true,
-            messages: trimmed.map((row) => toChatMessage(row)),
+            messages: trimmed
+              .map((row) => toChatMessage(row))
+              .map(stripWorkspaceContextFromMessage),
             sessionKey: resolved.sessionKey,
             source: 'gateway',
           })
