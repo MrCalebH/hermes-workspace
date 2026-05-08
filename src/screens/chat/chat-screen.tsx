@@ -34,6 +34,7 @@ import { ChatMessageList } from './components/chat-message-list'
 import { ChatEmptyState } from './components/chat-empty-state'
 import { ChatComposer } from './components/chat-composer'
 import { ConnectionStatusMessage } from './components/connection-status-message'
+import { SessionTabsBar } from './components/session-tabs-bar'
 import {
   consumePendingSend,
   hasPendingGeneration,
@@ -2660,7 +2661,7 @@ export function ChatScreen({
               renamingTitle={renamingSessionTitle}
               wrapperRef={headerRef}
               onOpenSessions={() => setSessionsOpen(true)}
-              sessions={sessions ?? []}
+              sessions={sessions}
               activeFriendlyId={activeFriendlyId}
               onSelectSession={(key) =>
                 void navigate({
@@ -2686,6 +2687,25 @@ export function ChatScreen({
               onClear={undefined}
             />
           )}
+
+          {!compact && !hideUi && !isFocusMode && !isMobile ? (
+            <SessionTabsBar
+              sessions={sessions}
+              activeFriendlyId={activeFriendlyId}
+              onSelectSession={(key) =>
+                void navigate({
+                  to: '/chat/$sessionKey',
+                  params: { sessionKey: key },
+                })
+              }
+              onNewSession={() =>
+                void navigate({
+                  to: '/chat/$sessionKey',
+                  params: { sessionKey: 'new' },
+                })
+              }
+            />
+          ) : null}
 
           {errorNotice && (
             <div className="sticky top-0 z-20 px-4 py-2">{errorNotice}</div>
