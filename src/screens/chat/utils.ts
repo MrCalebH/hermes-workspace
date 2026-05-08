@@ -1,3 +1,5 @@
+import { stripWorkspaceDirective } from '@/lib/workspace-message-scope'
+
 import type {
   ChatMessage,
   SessionMeta,
@@ -52,7 +54,7 @@ function stripChannelPrefix(text: string): string {
  * and [Telegram/Signal/etc ...] headers, leaving just the user's text.
  */
 function cleanUserText(raw: string): string {
-  let text = raw
+  let text = stripWorkspaceDirective(raw)
 
   // Remove "Conversation info (untrusted metadata):" headers + JSON block
   // Format: "Conversation info (untrusted metadata):\n```json\n{...}\n```\n\n"

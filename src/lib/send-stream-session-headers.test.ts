@@ -13,6 +13,7 @@ describe('send-stream session headers', () => {
         friendlyId: 'friendly-123',
       }),
     ).toMatchObject({
+      'X-Hermes-Session-Id': 'sess-123',
       'X-Hermes-Session-Key': 'sess-123',
       'X-Hermes-Friendly-Id': 'friendly-123',
       'x-claude-session-key': 'sess-123',
@@ -22,7 +23,8 @@ describe('send-stream session headers', () => {
 
   it('prefers Hermes headers when both header families are present', () => {
     const headers = new Headers({
-      'X-Hermes-Session-Key': 'sess-new',
+      'X-Hermes-Session-Id': 'sess-new',
+      'X-Hermes-Session-Key': 'sess-new-key',
       'X-Hermes-Friendly-Id': 'friendly-new',
       'x-claude-session-key': 'sess-old',
       'x-claude-friendly-id': 'friendly-old',

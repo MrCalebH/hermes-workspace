@@ -19,6 +19,21 @@ export function buildWorkspaceDirective(workspace: WorkspaceScope): string {
   return `<workspace_context active="true" name="${escapeAttribute(name)}" path="${escapeAttribute(path)}" />`
 }
 
+const COMPLETE_LEADING_WORKSPACE_DIRECTIVE_RE = /^<workspace_context\b[^>]*\/>\s*\n?/i
+const COMPLETE_TRAILING_WORKSPACE_DIRECTIVE_RE = /\s*\n?\s*<workspace_context\b[^>]*\/>\s*$/i
+const TRUNCATED_LEADING_WORKSPACE_DIRECTIVE_RE = /^<workspace_context\b[^\n]*$/i
+const TRUNCATED_TRAILING_WORKSPACE_DIRECTIVE_RE = /\s*<workspace_context\b[^\n]*$/i
+
+export function stripWorkspaceDirective(message: string): string {
+  return message
+    .replace(COMPLETE_LEADING_WORKSPACE_DIRECTIVE_RE, '')
+    .replace(COMPLETE_TRAILING_WORKSPACE_DIRECTIVE_RE, '')
+    .replace(TRUNCATED_LEADING_WORKSPACE_DIRECTIVE_RE, '')
+    .replace(TRUNCATED_TRAILING_WORKSPACE_DIRECTIVE_RE, '')
+    .replace(/^\n/, '')
+    .trimEnd()
+}
+
 export function buildWorkspaceScopedTextMessage(
   message: string,
   workspace: WorkspaceScope | null | undefined,
@@ -26,5 +41,5 @@ export function buildWorkspaceScopedTextMessage(
   if (message.includes('<workspace_context active="true"')) return message
   const directive = workspace ? buildWorkspaceDirective(workspace) : ''
   if (!directive) return message
-  return `${directive}\n\n${message}`
+  return `${message}\n\n${directive}`
 }

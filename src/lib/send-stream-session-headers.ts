@@ -1,3 +1,4 @@
+export const HERMES_SESSION_ID_HEADER = 'X-Hermes-Session-Id'
 export const HERMES_SESSION_KEY_HEADER = 'X-Hermes-Session-Key'
 export const HERMES_FRIENDLY_ID_HEADER = 'X-Hermes-Friendly-Id'
 export const LEGACY_CLAUDE_SESSION_KEY_HEADER = 'x-claude-session-key'
@@ -16,6 +17,7 @@ export function buildResolvedSessionHeaders(payload: {
   friendlyId: string
 }): Record<string, string> {
   return {
+    [HERMES_SESSION_ID_HEADER]: payload.sessionKey,
     [HERMES_SESSION_KEY_HEADER]: payload.sessionKey,
     [HERMES_FRIENDLY_ID_HEADER]: payload.friendlyId,
     [LEGACY_CLAUDE_SESSION_KEY_HEADER]: payload.sessionKey,
@@ -34,6 +36,7 @@ export function readResolvedSessionHeaders(
   friendlyId: string
 } {
   const sessionKey =
+    normalizeHeaderValue(headers.get(HERMES_SESSION_ID_HEADER)) ||
     normalizeHeaderValue(headers.get(HERMES_SESSION_KEY_HEADER)) ||
     normalizeHeaderValue(headers.get(LEGACY_CLAUDE_SESSION_KEY_HEADER)) ||
     fallback.sessionKey

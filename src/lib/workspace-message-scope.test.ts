@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildWorkspaceScopedTextMessage } from './workspace-message-scope'
+import { buildWorkspaceScopedTextMessage, stripWorkspaceDirective } from './workspace-message-scope'
 
 describe('buildWorkspaceScopedTextMessage', () => {
-  it('prepends an explicit active workspace directive to plain text chat messages', () => {
+  it('appends an explicit active workspace directive after plain text chat messages so session previews start with the user text', () => {
     expect(
       buildWorkspaceScopedTextMessage('Run the tests', {
         path: '/Users/eric/projects/hermes-workspace',
@@ -11,7 +11,7 @@ describe('buildWorkspaceScopedTextMessage', () => {
         isValid: true,
       }),
     ).toBe(
-      '<workspace_context active="true" name="hermes-workspace" path="/Users/eric/projects/hermes-workspace" />\n\nRun the tests',
+      'Run the tests\n\n<workspace_context active="true" name="hermes-workspace" path="/Users/eric/projects/hermes-workspace" />',
     )
   })
 
@@ -38,5 +38,37 @@ describe('buildWorkspaceScopedTextMessage', () => {
         isValid: false,
       }),
     ).toBe('hello')
+  })
+
+  it('strips the internal directive before messages are rendered back to users', () => {
+    expect(
+      stripWorkspaceDirective(
+        '<workspace_context active="true" name="Home" path="/Users/calebhodges/workspace" />\n\nOk testing',
+      ),
+    ).toBe('Ok testing')
+  })
+
+  it('strips a trailing internal directive before messages are rendered back to users', () => {
+    expect(
+      stripWorkspaceDirective(
+        'Ok testing\n\n<workspace_context active="true" name="Home" path="/Users/calebhodges/workspace" />',
+      ),
+    ).toBe('Ok testing')
+  })
+
+  it('strips a truncated trailing directive from compact backend previews', () => {
+    expect(
+      stripWorkspaceDirective(
+        'What is Cara? <workspace_context active="true" name="Home" ...',
+      ),
+    ).toBe('What is Cara?')
+  })
+
+  it('strips truncated workspace directives from backend session previews', () => {
+    expect(
+      stripWorkspaceDirective(
+        '<workspace_context active="true" name="Home" path="/Users/ca...',
+      ),
+    ).toBe('')
   })
 })

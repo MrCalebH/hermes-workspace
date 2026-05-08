@@ -18,6 +18,7 @@ const GENERIC_TITLE_PATTERNS = [
   /^session \d/i,
   /^conversation$/i,
   /^chat$/i,
+  /^local chat$/i,
   /^[0-9a-f]{6,}/i,
   /^\w{8} \(\d{4}-\d{2}-\d{2}\)$/,
 ]
