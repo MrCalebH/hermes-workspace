@@ -1,5 +1,3 @@
-import { stripWorkspaceDirective } from '@/lib/workspace-message-scope'
-
 import type {
   ChatMessage,
   SessionMeta,
@@ -8,6 +6,7 @@ import type {
   SessionTitleStatus,
   ToolCallContent,
 } from './types'
+import { stripWorkspaceDirective } from '@/lib/workspace-message-scope'
 
 export function deriveFriendlyIdFromKey(key: string | undefined): string {
   if (!key) return 'main'
@@ -39,13 +38,58 @@ const KNOWN_CHANNELS = [
 function stripChannelPrefix(text: string): string {
   const match = text.match(CHANNEL_PREFIX_REGEX)
   if (!match) return text
-  const bracket = match[1] ?? ''
+  const bracket = match[1]
   // Strip if it contains a timestamp or known channel name
   const hasTimestamp =
     /\d{4}-\d{2}-\d{2}/.test(bracket) || /\d{2}:\d{2}/.test(bracket)
   const hasChannel = KNOWN_CHANNELS.some((ch) => bracket.includes(ch))
   if (hasTimestamp || hasChannel) return text.slice(match[0].length)
   return text
+}
+
+const DISPLAY_TEXT_FIELD_PRIORITY = [
+  'content',
+  'text',
+  'title',
+  'name',
+  'message',
+  'parts',
+] as const
+
+export function toDisplayText(value: unknown): string {
+  if (value === null || value === undefined) return ''
+
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  if (typeof value === 'bigint') return value.toString()
+
+  if (Array.isArray(value)) {
+    return value.map((item) => toDisplayText(item)).join('')
+  }
+
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    for (const key of DISPLAY_TEXT_FIELD_PRIORITY) {
+      if (!(key in record)) continue
+      const text = toDisplayText(record[key])
+      if (text.trim().length > 0) return text
+    }
+
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return '[Unserializable object]'
+    }
+  }
+
+  return ''
+}
+
+function normalizedDisplayText(value: unknown): string | undefined {
+  const text = toDisplayText(value).trim()
+  return text.length > 0 ? text : undefined
 }
 
 /**
@@ -103,8 +147,9 @@ function cleanUserText(raw: string): string {
 
 export function textFromMessage(msg: ChatMessage): string {
   const parts = Array.isArray(msg.content) ? msg.content : []
+  const hasStructuredContent = parts.length > 0 || Array.isArray(msg.content)
   let raw = parts
-    .map((part) => (part.type === 'text' ? String(part.text ?? '') : ''))
+    .map((part) => (part.type === 'text' ? toDisplayText(part.text) : ''))
     .join('')
     .trim()
 
@@ -113,10 +158,13 @@ export function textFromMessage(msg: ChatMessage): string {
   // fallback, textFromMessage returns '' for those echoes which breaks dedup.
   if (raw.length === 0) {
     const rawMsg = msg as Record<string, unknown>
-    for (const key of ['text', 'body', 'message']) {
-      const val = rawMsg[key]
-      if (typeof val === 'string' && val.trim().length > 0) {
-        raw = val.trim()
+    const fallbackKeys = hasStructuredContent
+      ? ['text', 'body', 'message', 'parts']
+      : ['text', 'body', 'message', 'content', 'parts']
+    for (const key of fallbackKeys) {
+      const text = toDisplayText(rawMsg[key]).trim()
+      if (text.length > 0) {
+        raw = text
         break
       }
     }
@@ -218,26 +266,16 @@ export function normalizeSessions(
         : deriveFriendlyIdFromKey(session.friendlyId ?? session.key)
     const friendlyIdCandidate =
       typeof session.friendlyId === 'string' &&
-        session.friendlyId.trim().length > 0
+      session.friendlyId.trim().length > 0
         ? session.friendlyId.trim()
         : deriveFriendlyIdFromKey(key)
 
-    const label =
-      typeof session.label === 'string' && session.label.trim().length > 0
-        ? session.label.trim()
-        : undefined
-    const explicitTitle =
-      typeof session.title === 'string' && session.title.trim().length > 0
-        ? session.title.trim()
-        : undefined
+    const rawSession = session as Record<string, unknown>
+    const label = normalizedDisplayText(rawSession.label)
+    const explicitTitle = normalizedDisplayText(rawSession.title)
+    const preview = normalizedDisplayText(rawSession.preview) ?? null
     const derivedTitle =
-      typeof session.derivedTitle === 'string' &&
-        session.derivedTitle.trim().length > 0
-        ? session.derivedTitle.trim()
-        : typeof session.preview === 'string' &&
-          session.preview.trim().length > 0
-          ? session.preview.trim()
-          : undefined
+      normalizedDisplayText(rawSession.derivedTitle) ?? preview ?? undefined
     const titleStatus = deriveTitleStatus(
       label,
       explicitTitle,
@@ -263,7 +301,7 @@ export function normalizeSessions(
       titleStatus,
       titleSource,
       titleError: session.titleError ?? null,
-      preview: session.preview ?? null,
+      preview,
     }
   })
 }
@@ -271,8 +309,10 @@ export function normalizeSessions(
 export async function readError(res: Response): Promise<string> {
   try {
     const data = await res.json()
-    if (data?.error) return String(data.error)
-    if (data?.message) return String(data.message)
+    const error = toDisplayText(data?.error).trim()
+    if (error) return error
+    const message = toDisplayText(data?.message).trim()
+    if (message) return message
     return JSON.stringify(data)
   } catch {
     try {

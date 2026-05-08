@@ -1,8 +1,3 @@
-// Module-level local model override — set by composer when user picks a local model
-// Avoids prop threading. Reset when switching back to cloud models.
-export let _localModelOverride = ''
-export function setLocalModelOverride(model: string) { _localModelOverride = model }
-
 import {
   useCallback,
   useEffect,
@@ -19,6 +14,7 @@ import {
   isMissingAuth,
   readError,
   textFromMessage,
+  toDisplayText,
 } from './utils'
 import {
   advanceStickyStreamingText,
@@ -51,8 +47,6 @@ import { useChatHistory } from './hooks/use-chat-history'
 import { useRealtimeChatHistory } from './hooks/use-realtime-chat-history'
 import { useSmoothStreamingText } from './hooks/use-smooth-streaming-text'
 import { useStreamingMessage } from './hooks/use-streaming-message'
-import { playChatComplete } from '@/lib/sounds'
-import { useChatSettingsStore } from '@/hooks/use-chat-settings'
 import { useActiveRunCheck } from './hooks/use-active-run-check'
 import { useChatMobile } from './hooks/use-chat-mobile'
 import { useChatSessions } from './hooks/use-chat-sessions'
@@ -72,8 +66,11 @@ import type {
   ThinkingLevel,
 } from './components/chat-composer'
 import type { ApprovalRequest } from '@/screens/gateway/lib/approvals-store'
+import type { AgentActivity } from '@/stores/chat-activity-store'
 import type { ChatAttachment, ChatMessage, SessionMeta } from './types'
 import type { ChatRunCommandDetail } from './chat-events'
+import { useChatSettingsStore } from '@/hooks/use-chat-settings'
+import { playChatComplete } from '@/lib/sounds'
 import {
   addApproval,
   loadApprovals,
@@ -101,7 +98,14 @@ import { useResearchCard } from '@/hooks/use-research-card'
 // MOBILE_TAB_BAR_OFFSET removed — tab bar always hidden in chat
 import { useTapDebug } from '@/hooks/use-tap-debug'
 import { useChatMode } from '@/hooks/use-chat-mode'
-import { useChatActivityStore, type AgentActivity } from '@/stores/chat-activity-store'
+import { useChatActivityStore } from '@/stores/chat-activity-store'
+
+// Module-level local model override — set by composer when user picks a local model
+// Avoids prop threading. Reset when switching back to cloud models.
+export let _localModelOverride = ''
+export function setLocalModelOverride(model: string) {
+  _localModelOverride = model
+}
 
 type ChatScreenProps = {
   activeFriendlyId: string
@@ -222,7 +226,7 @@ function exportConversationTranscript(payload: {
       const text = textFromMessage(message).trim()
       const attachments = Array.isArray(message.attachments)
         ? message.attachments
-            .map((attachment) => attachment?.name?.trim())
+            .map((attachment) => toDisplayText(attachment.name).trim())
             .filter((value): value is string => Boolean(value))
         : []
 
@@ -262,16 +266,16 @@ function messageFallbackSignature(message: ChatMessage): string {
     ? message.content
         .map((part: any) => {
           if (part.type === 'text') {
-            return `t:${typeof part.text === 'string' ? part.text.trim() : ''}`
+            return `t:${toDisplayText(part.text).trim()}`
           }
           if (part.type === 'thinking') {
-            return `th:${typeof part.thinking === 'string' ? part.thinking : ''}`
+            return `th:${toDisplayText(part.thinking).trim()}`
           }
           if (part.type === 'toolCall') {
             const toolPart = part
-            return `tc:${toolPart.id ?? ''}:${toolPart.name ?? ''}`
+            return `tc:${toDisplayText(toolPart.id).trim()}:${toDisplayText(toolPart.name).trim()}`
           }
-          return `p:${part.type ?? ''}`
+          return `p:${toDisplayText(part.type).trim()}`
         })
         .join('|')
     : ''
@@ -279,14 +283,9 @@ function messageFallbackSignature(message: ChatMessage): string {
   const attachments = Array.isArray(message.attachments)
     ? message.attachments
         .map((attachment) => {
-          const name =
-            typeof attachment?.name === 'string' ? attachment.name : ''
-          const size =
-            typeof attachment?.size === 'number' ? String(attachment.size) : ''
-          const type =
-            typeof attachment?.contentType === 'string'
-              ? attachment.contentType
-              : ''
+          const name = toDisplayText(attachment.name).trim()
+          const size = toDisplayText(attachment.size).trim()
+          const type = toDisplayText(attachment.contentType).trim()
           return `${name}:${size}:${type}`
         })
         .join('|')
@@ -383,13 +382,9 @@ function getMessageAttachmentSignature(message: ChatMessage): string {
 
   return message.attachments
     .map((attachment) => {
-      const name = typeof attachment?.name === 'string' ? attachment.name : ''
-      const size =
-        typeof attachment?.size === 'number' ? String(attachment.size) : ''
-      const type =
-        typeof attachment?.contentType === 'string'
-          ? attachment.contentType
-          : ''
+      const name = toDisplayText(attachment.name).trim()
+      const size = toDisplayText(attachment.size).trim()
+      const type = toDisplayText(attachment.contentType).trim()
       return `${name}:${size}:${type}`
     })
     .sort()
@@ -517,7 +512,13 @@ export function ChatScreen({
     if (typeof window === 'undefined') return 'low'
     const key = `claude-thinking-${activeFriendlyId || 'new'}`
     const stored = window.sessionStorage.getItem(key)
-    if (stored === 'off' || stored === 'low' || stored === 'adaptive')
+    if (
+      stored === 'off' ||
+      stored === 'low' ||
+      stored === 'medium' ||
+      stored === 'high' ||
+      stored === 'adaptive'
+    )
       return stored
     return 'low'
   })
@@ -595,7 +596,8 @@ export function ChatScreen({
   // If so, re-set waitingForResponse in the store so the UI shows the spinner.
   useActiveRunCheck({
     sessionKey: resolvedSessionKey ?? '',
-    enabled: !isNewChat && Boolean(resolvedSessionKey) && historyQuery.isSuccess,
+    enabled:
+      !isNewChat && Boolean(resolvedSessionKey) && historyQuery.isSuccess,
   })
 
   // Wire SSE realtime stream for instant message delivery
@@ -618,9 +620,9 @@ export function ChatScreen({
       : isNewChat
         ? 'new'
         : resolvedSessionKey ||
-        sessionKeyForHistory ||
-        activeCanonicalKey ||
-        'main',
+          sessionKeyForHistory ||
+          activeCanonicalKey ||
+          'main',
     friendlyId: portableChatFriendlyId,
     historyMessages,
     portableMode: isPortableMode,
@@ -652,7 +654,9 @@ export function ChatScreen({
       if (
         approvalId &&
         currentApprovals.some((entry) => {
-          return entry.status === 'pending' && entry.gatewayApprovalId === approvalId
+          return (
+            entry.status === 'pending' && entry.gatewayApprovalId === approvalId
+          )
         })
       ) {
         setPendingApprovals(
@@ -953,13 +957,24 @@ export function ChatScreen({
         const res = await fetch('/api/session-status')
         if (!res.ok) return ''
         const data = await res.json()
-        const payload = data.payload ?? data
+        const payloadCandidate = data.payload ?? data
+        const payload =
+          payloadCandidate && typeof payloadCandidate === 'object'
+            ? (payloadCandidate as Record<string, any>)
+            : {}
         // Same logic as chat-composer: read model from status payload
-        if (payload.model) return String(payload.model)
-        if (payload.currentModel) return String(payload.currentModel)
-        if (payload.modelAlias) return String(payload.modelAlias)
-        if (payload.resolved?.modelProvider && payload.resolved?.model) {
-          return `${payload.resolved.modelProvider}/${payload.resolved.model}`
+        const model = toDisplayText(payload.model).trim()
+        if (model) return model
+        const currentModel = toDisplayText(payload.currentModel).trim()
+        if (currentModel) return currentModel
+        const modelAlias = toDisplayText(payload.modelAlias).trim()
+        if (modelAlias) return modelAlias
+        const resolvedProvider = toDisplayText(
+          payload.resolved?.modelProvider,
+        ).trim()
+        const resolvedModel = toDisplayText(payload.resolved?.model).trim()
+        if (resolvedProvider && resolvedModel) {
+          return `${resolvedProvider}/${resolvedModel}`
         }
         return ''
       } catch {
@@ -1204,10 +1219,12 @@ export function ChatScreen({
     activeRealtimeStreamingText,
     activeIsRealtimeStreaming,
   )
-  const stickyStreamingTextRef = useRef<{ runId: string | null; text: string }>({
-    runId: null,
-    text: '',
-  })
+  const stickyStreamingTextRef = useRef<{ runId: string | null; text: string }>(
+    {
+      runId: null,
+      text: '',
+    },
+  )
   stickyStreamingTextRef.current = advanceStickyStreamingText({
     isStreaming: activeIsRealtimeStreaming,
     runId: streamingRunId ?? null,
@@ -1413,13 +1430,13 @@ export function ChatScreen({
       const lastMsg = finalDisplayMessages[finalDisplayMessages.length - 1]
       if (lastMsg?.role === 'assistant') {
         const raw = lastMsg as Record<string, unknown>
-        lastAssistantIdAtSendRef.current = String(
+        lastAssistantIdAtSendRef.current = toDisplayText(
           raw.__optimisticId ??
             raw.id ??
             raw.messageId ??
             raw.__realtimeSequence ??
             '',
-        )
+        ).trim()
       } else {
         lastAssistantIdAtSendRef.current = null
       }
@@ -1440,13 +1457,13 @@ export function ChatScreen({
     const countGrew =
       finalDisplayMessages.length > messageCountAtSendRef.current
     const raw = last as Record<string, unknown>
-    const currentId = String(
+    const currentId = toDisplayText(
       raw.__optimisticId ??
         raw.id ??
         raw.messageId ??
         raw.__realtimeSequence ??
         '',
-    )
+    ).trim()
     const identityChanged =
       currentId.length > 0 &&
       currentId !== (lastAssistantIdAtSendRef.current ?? '')
@@ -1490,16 +1507,18 @@ export function ChatScreen({
         // Optionally show success toast or update UI
       }
     } catch (err) {
-      setError(
-        `Failed to switch model. ${err instanceof Error ? err.message : String(err)}`,
-      )
+      const errorDetail =
+        err instanceof Error
+          ? err.message
+          : toDisplayText(err).trim() || 'Unknown error'
+      setError(`Failed to switch model. ${errorDetail}`)
     }
   }, [suggestion, resolvedSessionKey, dismiss])
 
   // Sync chat activity to global store for sidebar orchestrator avatar
-  const setLocalActivity = useChatActivityStore(
-    (s) => s.setLocalActivity,
-  ) as (next: AgentActivity) => void
+  const setLocalActivity = useChatActivityStore((s) => s.setLocalActivity) as (
+    next: AgentActivity,
+  ) => void
   useEffect(() => {
     if (liveToolActivity.length > 0) {
       setLocalActivity('tool-use')
@@ -1538,12 +1557,17 @@ export function ChatScreen({
           }
         : statusQuery.data && !statusQuery.data.ok
           ? {
-              message: statusQuery.data.error || 'Hermes Agent unavailable',
+              message:
+                toDisplayText(statusQuery.data.error).trim() ||
+                'Hermes Agent unavailable',
               status: statusQuery.data.status,
             }
           : null
       : null
-  const serverError = statusError?.message ?? sessionsError ?? historyError
+  const serverError =
+    toDisplayText(statusError?.message).trim() ||
+    toDisplayText(sessionsError).trim() ||
+    toDisplayText(historyError).trim()
   const serverErrorStatus = statusError?.status
   const showErrorNotice = Boolean(serverError) && !isNewChat
   const handleRefetch = useCallback(() => {
@@ -1650,7 +1674,10 @@ export function ChatScreen({
       if (error) setError(null)
       return
     }
-    const messageText = sessionsError ?? historyError ?? statusError?.message
+    const messageText =
+      toDisplayText(sessionsError).trim() ||
+      toDisplayText(historyError).trim() ||
+      toDisplayText(statusError?.message).trim()
     if (!messageText) {
       if (error?.startsWith('Failed to load')) {
         setError(null)
@@ -1660,12 +1687,15 @@ export function ChatScreen({
     if (isMissingAuth(messageText) && !embedded) {
       navigate({ to: '/', replace: true })
     }
-    const message = sessionsError
-      ? `Failed to load sessions. ${sessionsError}`
-      : historyError
-        ? `Failed to load history. ${historyError}`
-        : statusError
-          ? `Hermes Agent unavailable. ${statusError.message}`
+    const sessionLoadError = toDisplayText(sessionsError).trim()
+    const historyLoadError = toDisplayText(historyError).trim()
+    const statusLoadError = toDisplayText(statusError?.message).trim()
+    const message = sessionLoadError
+      ? `Failed to load sessions. ${sessionLoadError}`
+      : historyLoadError
+        ? `Failed to load history. ${historyLoadError}`
+        : statusLoadError
+          ? `Hermes Agent unavailable. ${statusLoadError}`
           : null
     if (message) setError(message)
   }, [
@@ -1819,7 +1849,8 @@ export function ChatScreen({
           const content = raw.startsWith('data:')
             ? atob(raw.split(',')[1] ?? '')
             : raw
-          return `\n\n<attachment name="${a.name ?? 'file'}">\n${content}\n</attachment>`
+          const attachmentName = toDisplayText(a.name).trim() || 'file'
+          return `\n\n<attachment name="${attachmentName}">\n${content}\n</attachment>`
         })
       const enrichedBody = body + textBlocks.join('')
 
@@ -1924,7 +1955,10 @@ export function ChatScreen({
         model: currentModel || undefined,
         idempotencyKey: optimisticClientId || crypto.randomUUID(),
       }).catch((err: unknown) => {
-        const messageText = err instanceof Error ? err.message : String(err)
+        const messageText =
+          err instanceof Error
+            ? err.message
+            : toDisplayText(err).trim() || 'Unknown error'
         if (import.meta.env.DEV) {
           console.warn('[chat] send-stream failed', messageText)
         }
@@ -2304,7 +2338,13 @@ export function ChatScreen({
 
       // Deduplicate sends with identical content within a 500ms window.
       // This prevents double-fire from paste events that trigger multiple send paths.
-      const sendKey = `${trimmedBody}|${attachments.map((a) => `${a.name}:${a.size}`).join(',')}`
+      const sendKey = `${trimmedBody}|${attachments
+        .map((a) => {
+          const name = toDisplayText(a.name).trim()
+          const size = toDisplayText(a.size).trim()
+          return `${name}:${size}`
+        })
+        .join(',')}`
       const now = Date.now()
       if (
         sendKey === lastSendKeyRef.current &&

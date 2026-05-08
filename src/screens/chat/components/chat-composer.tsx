@@ -57,6 +57,7 @@ import {
   emitSearchModalEvent,
 } from '@/hooks/use-search-modal'
 import { setLocalModelOverride } from '@/screens/chat/local-model-override'
+import { toDisplayText } from '@/screens/chat/utils'
 
 type ChatComposerAttachment = {
   id: string
@@ -68,7 +69,7 @@ type ChatComposerAttachment = {
   kind?: 'image' | 'file' | 'audio'
 }
 
-type ThinkingLevel = 'off' | 'low' | 'medium' | 'high'
+type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'adaptive'
 
 type ChatComposerProps = {
   onSubmit: (
@@ -112,6 +113,7 @@ function nextThinkingLevel(level: ThinkingLevel): ThinkingLevel {
   if (level === 'off') return 'low'
   if (level === 'low') return 'medium'
   if (level === 'medium') return 'high'
+  if (level === 'high') return 'adaptive'
   return 'off'
 }
 
@@ -765,12 +767,13 @@ function thinkingLabel(level: ThinkingLevel): string {
   if (level === 'off') return 'None'
   if (level === 'low') return 'Low'
   if (level === 'medium') return 'Medium'
-  return 'High'
+  if (level === 'high') return 'High'
+  return 'Adaptive'
 }
 
 function profileMeta(profile: ProfileSummary): string {
   return [profile.model, profile.provider]
-    .map((value) => (typeof value === 'string' ? value.trim() : ''))
+    .map((value) => toDisplayText(value).trim())
     .filter(Boolean)
     .join(' · ')
 }
@@ -1072,11 +1075,13 @@ function ChatComposerComponent({
   }, [])
 
   const activeProfileName =
-    profilesQuery.data?.activeProfile ||
-    profilesQuery.data?.profiles?.find((profile) => profile.active)?.name ||
+    toDisplayText(profilesQuery.data?.activeProfile).trim() ||
+    toDisplayText(
+      profilesQuery.data?.profiles?.find((profile) => profile.active)?.name,
+    ).trim() ||
     'default'
   const activeProfile = profilesQuery.data?.profiles?.find(
-    (profile) => profile.name === activeProfileName,
+    (profile) => toDisplayText(profile.name).trim() === activeProfileName,
   )
   const workspaceEntries = workspaceContextQuery.data?.workspaces ?? []
   const detectedWorkspacePath = workspaceContextQuery.data?.path ?? ''
@@ -1096,16 +1101,16 @@ function ChatComposerComponent({
   // model/provider configured in ~/.hermes/config.yaml. Users switch
   // via the model selector or Settings page.
 
-  // When model switches to Claude 4.6 and thinking is 'off', auto-upgrade to medium effort
+  // When model switches to Claude 4.6 and thinking is 'off', auto-upgrade to adaptive effort
   const prevModelRef = useRef('')
   useEffect(() => {
     if (!currentModel || currentModel === prevModelRef.current) return
     prevModelRef.current = currentModel
     if (isClaude46Model(currentModel) && thinkingLevel === 'off') {
       if (onThinkingLevelChange) {
-        onThinkingLevelChange('medium')
+        onThinkingLevelChange('adaptive')
       } else {
-        setInternalThinkingLevel('medium')
+        setInternalThinkingLevel('adaptive')
       }
     }
   }, [currentModel, thinkingLevel, onThinkingLevelChange])
@@ -1240,6 +1245,7 @@ function ChatComposerComponent({
     if (
       !isModelMenuOpen &&
       !isProfileMenuOpen &&
+      !isWorkspaceMenuOpen &&
       !isThinkingMenuOpen &&
       !isControlsMenuOpen
     )
@@ -1249,11 +1255,13 @@ function ChatComposerComponent({
       if (controlsMenuRef.current?.contains(target)) return
       if (modelSelectorRef.current?.contains(target)) return
       if (profileMenuRef.current?.contains(target)) return
+      if (workspaceMenuRef.current?.contains(target)) return
       if (thinkingMenuRef.current?.contains(target)) return
       setIsControlsMenuOpen(false)
       setIsModelMenuOpen(false)
       setIsProviderSwitcherExpanded(false)
       setIsProfileMenuOpen(false)
+      setIsWorkspaceMenuOpen(false)
       setIsThinkingMenuOpen(false)
     }
 
@@ -1264,6 +1272,7 @@ function ChatComposerComponent({
   }, [
     isModelMenuOpen,
     isProfileMenuOpen,
+    isWorkspaceMenuOpen,
     isThinkingMenuOpen,
     isControlsMenuOpen,
   ])
@@ -2032,14 +2041,19 @@ function ChatComposerComponent({
                         onClick={() =>
                           setPreviewImage({
                             url: attachment.previewUrl || '',
-                            name: attachment.name || 'Attached image',
+                            name:
+                              toDisplayText(attachment.name).trim() ||
+                              'Attached image',
                           })
                         }
-                        aria-label={`Preview ${attachment.name || 'image'}`}
+                        aria-label={`Preview ${toDisplayText(attachment.name).trim() || 'image'}`}
                       >
                         <img
                           src={attachment.previewUrl}
-                          alt={attachment.name || 'Attached image'}
+                          alt={
+                            toDisplayText(attachment.name).trim() ||
+                            'Attached image'
+                          }
                           className="h-full w-full object-cover"
                         />
                       </button>
@@ -2368,31 +2382,36 @@ function ChatComposerComponent({
                           }
                           // Parse models into typed entries
                           const parsed = allModels.map((m) => {
-                            const mId = String(
+                            const modelRecord =
+                              typeof m === 'string'
+                                ? null
+                                : (m as Record<string, unknown>)
+                            const mId =
                               typeof m === 'string'
                                 ? m
-                                : m.id || m.model || m.name || 'unknown',
-                            )
-                            const mName = String(
+                                : toDisplayText(
+                                    modelRecord?.id ??
+                                      modelRecord?.model ??
+                                      modelRecord?.name,
+                                  ).trim() || 'unknown'
+                            const mName =
                               typeof m === 'string'
                                 ? m
-                                : m.name ||
-                                    m.displayName ||
-                                    m.label ||
-                                    m.id ||
-                                    m.model ||
-                                    m,
-                            )
+                                : toDisplayText(
+                                    modelRecord?.name ??
+                                      modelRecord?.displayName ??
+                                      modelRecord?.label ??
+                                      modelRecord?.id ??
+                                      modelRecord?.model,
+                                  ).trim() || mId
                             const mProvider =
                               typeof m === 'string'
                                 ? defaultProvider
-                                : ((m as Record<string, unknown>)
-                                    .provider as string) || defaultProvider
+                                : toDisplayText(modelRecord?.provider).trim() ||
+                                  defaultProvider
                             const LOCAL_PROVIDER_IDS = ['ollama', 'atomic-chat']
                             const isLocal =
-                              (typeof m !== 'string' &&
-                                (m as Record<string, unknown>).description ===
-                                  'local') ||
+                              modelRecord?.description === 'local' ||
                               LOCAL_PROVIDER_IDS.includes(mProvider)
                             return {
                               id: mId,
@@ -2605,6 +2624,7 @@ function ChatComposerComponent({
                       onClick={() => {
                         setIsControlsMenuOpen((open) => !open)
                         setIsProfileMenuOpen(false)
+                        setIsWorkspaceMenuOpen(false)
                         setIsThinkingMenuOpen(false)
                         setIsModelMenuOpen(false)
                       }}
@@ -2626,9 +2646,27 @@ function ChatComposerComponent({
                         <line x1="4" y1="6" x2="20" y2="6" />
                         <line x1="4" y1="12" x2="20" y2="12" />
                         <line x1="4" y1="18" x2="20" y2="18" />
-                        <circle cx="9" cy="6" r="2" fill="currentColor" stroke="none" />
-                        <circle cx="15" cy="12" r="2" fill="currentColor" stroke="none" />
-                        <circle cx="11" cy="18" r="2" fill="currentColor" stroke="none" />
+                        <circle
+                          cx="9"
+                          cy="6"
+                          r="2"
+                          fill="currentColor"
+                          stroke="none"
+                        />
+                        <circle
+                          cx="15"
+                          cy="12"
+                          r="2"
+                          fill="currentColor"
+                          stroke="none"
+                        />
+                        <circle
+                          cx="11"
+                          cy="18"
+                          r="2"
+                          fill="currentColor"
+                          stroke="none"
+                        />
                       </svg>
                       <HugeiconsIcon icon={ArrowDown01Icon} size={11} />
                     </button>
@@ -2647,21 +2685,36 @@ function ChatComposerComponent({
                               onClick={() => {
                                 setIsProfileMenuOpen((open) => !open)
                                 setIsThinkingMenuOpen(false)
+                                setIsWorkspaceMenuOpen(false)
                                 setIsModelMenuOpen(false)
                               }}
-                              disabled={disabled || profileActivateMutation.isPending}
+                              disabled={
+                                disabled || profileActivateMutation.isPending
+                              }
                               className="inline-flex h-8 max-w-[8rem] items-center gap-1.5 rounded-full bg-primary-100/70 px-2.5 text-xs font-medium text-primary-600 transition-colors hover:bg-primary-200/80 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-primary-800/60"
                               title={
                                 activeProfile
-                                  ? `${activeProfile.name}${profileMeta(activeProfile) ? ` · ${profileMeta(activeProfile)}` : ''}`
+                                  ? `${toDisplayText(activeProfile.name).trim() || activeProfileName}${profileMeta(activeProfile) ? ` · ${profileMeta(activeProfile)}` : ''}`
                                   : activeProfileName
                               }
                             >
-                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <svg
+                                width="13"
+                                height="13"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
                                 <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
                                 <circle cx="12" cy="7" r="4" />
                               </svg>
-                              <span className="truncate">{activeProfileName}</span>
+                              <span className="truncate">
+                                {activeProfileName}
+                              </span>
                               <HugeiconsIcon icon={ArrowDown01Icon} size={11} />
                             </button>
                             {isProfileMenuOpen && (
@@ -2669,37 +2722,166 @@ function ChatComposerComponent({
                                 <div className="px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
                                   Agent profile
                                 </div>
-                                {(profilesQuery.data?.profiles ?? []).map((profile) => {
-                                  const selected = profile.name === activeProfileName
-                                  return (
-                                    <button
-                                      key={profile.name}
-                                      type="button"
-                                      onClick={() => {
-                                        if (selected) {
-                                          setIsProfileMenuOpen(false)
-                                          return
-                                        }
-                                        profileActivateMutation.mutate(profile.name)
-                                      }}
-                                      className={cn(
-                                        'flex w-full flex-col rounded-lg px-3 py-2 text-left text-sm transition-colors',
-                                        selected
-                                          ? 'bg-neutral-100 text-neutral-950 dark:bg-neutral-800 dark:text-neutral-50'
-                                          : 'text-neutral-700 hover:bg-neutral-50 dark:text-neutral-300 dark:hover:bg-neutral-800/60',
-                                      )}
-                                    >
-                                      <span className="flex items-center gap-2">
-                                        <span className="truncate font-medium">{profile.name}</span>
-                                        {selected ? <span className="text-[10px] text-accent-500">active</span> : null}
-                                      </span>
-                                      {profileMeta(profile) ? <span className="mt-0.5 max-w-[12rem] truncate text-[11px] text-neutral-500">{profileMeta(profile)}</span> : null}
-                                    </button>
-                                  )
-                                })}
-                                {profilesQuery.isError ? <div className="px-3 py-2 text-xs text-red-500">Failed to load profiles</div> : null}
+                                {(profilesQuery.data?.profiles ?? []).map(
+                                  (profile) => {
+                                    const profileName =
+                                      toDisplayText(profile.name).trim() ||
+                                      'default'
+                                    const meta = profileMeta(profile)
+                                    const selected =
+                                      profileName === activeProfileName
+                                    return (
+                                      <button
+                                        key={profileName}
+                                        type="button"
+                                        onClick={() => {
+                                          if (selected) {
+                                            setIsProfileMenuOpen(false)
+                                            return
+                                          }
+                                          profileActivateMutation.mutate(
+                                            profileName,
+                                          )
+                                        }}
+                                        className={cn(
+                                          'flex w-full flex-col rounded-lg px-3 py-2 text-left text-sm transition-colors',
+                                          selected
+                                            ? 'bg-neutral-100 text-neutral-950 dark:bg-neutral-800 dark:text-neutral-50'
+                                            : 'text-neutral-700 hover:bg-neutral-50 dark:text-neutral-300 dark:hover:bg-neutral-800/60',
+                                        )}
+                                      >
+                                        <span className="flex items-center gap-2">
+                                          <span className="truncate font-medium">
+                                            {profileName}
+                                          </span>
+                                          {selected ? (
+                                            <span className="text-[10px] text-accent-500">
+                                              active
+                                            </span>
+                                          ) : null}
+                                        </span>
+                                        {meta ? (
+                                          <span className="mt-0.5 max-w-[12rem] truncate text-[11px] text-neutral-500">
+                                            {meta}
+                                          </span>
+                                        ) : null}
+                                      </button>
+                                    )
+                                  },
+                                )}
+                                {profilesQuery.isError ? (
+                                  <div className="px-3 py-2 text-xs text-red-500">
+                                    Failed to load profiles
+                                  </div>
+                                ) : null}
                               </div>
                             )}
+                          </div>
+
+                          <div
+                            className="relative flex min-w-0 items-center"
+                            ref={workspaceMenuRef}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsWorkspaceMenuOpen((open) => !open)
+                                setIsProfileMenuOpen(false)
+                                setIsThinkingMenuOpen(false)
+                                setIsModelMenuOpen(false)
+                              }}
+                              disabled={
+                                disabled || workspaceSelectMutation.isPending
+                              }
+                              className="inline-flex h-8 max-w-[9rem] items-center gap-1.5 rounded-full bg-primary-100/70 px-2.5 text-xs font-medium text-primary-600 transition-colors hover:bg-primary-200/80 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-primary-800/60"
+                              title={`Workspace context: ${workspaceButtonLabel}`}
+                              aria-label="Workspace context"
+                            >
+                              <svg
+                                width="13"
+                                height="13"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+                              </svg>
+                              <span className="truncate">
+                                {workspaceButtonLabel}
+                              </span>
+                              <HugeiconsIcon icon={ArrowDown01Icon} size={11} />
+                            </button>
+                            {isWorkspaceMenuOpen ? (
+                              <div className="absolute bottom-full left-0 z-[200] mb-2 min-w-[16rem] overflow-hidden rounded-xl border border-neutral-200 bg-white p-1 shadow-xl animate-in fade-in slide-in-from-bottom-2 duration-150 dark:border-neutral-700 dark:bg-neutral-900">
+                                <div className="px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+                                  Workspace context
+                                </div>
+                                {workspaceEntries.length > 0 ? (
+                                  workspaceEntries.map((workspace) => {
+                                    const workspacePath = toDisplayText(
+                                      workspace.path,
+                                    ).trim()
+                                    const workspaceName =
+                                      toDisplayText(workspace.name).trim() ||
+                                      shortPathLabel(workspacePath)
+                                    const selected =
+                                      workspacePath === detectedWorkspacePath
+                                    return (
+                                      <button
+                                        key={workspacePath || workspaceName}
+                                        type="button"
+                                        onClick={() => {
+                                          if (selected || !workspacePath) {
+                                            setIsWorkspaceMenuOpen(false)
+                                            return
+                                          }
+                                          workspaceSelectMutation.mutate({
+                                            path: workspacePath,
+                                            name: workspaceName,
+                                          })
+                                        }}
+                                        className={cn(
+                                          'flex w-full flex-col rounded-lg px-3 py-2 text-left text-sm transition-colors',
+                                          selected
+                                            ? 'bg-neutral-100 text-neutral-950 dark:bg-neutral-800 dark:text-neutral-50'
+                                            : 'text-neutral-700 hover:bg-neutral-50 dark:text-neutral-300 dark:hover:bg-neutral-800/60',
+                                        )}
+                                      >
+                                        <span className="flex items-center gap-2">
+                                          <span className="truncate font-medium">
+                                            {workspaceName}
+                                          </span>
+                                          {selected ? (
+                                            <span className="text-[10px] text-accent-500">
+                                              active
+                                            </span>
+                                          ) : null}
+                                        </span>
+                                        <span className="mt-0.5 max-w-[14rem] truncate text-[11px] text-neutral-500">
+                                          {workspacePath}
+                                        </span>
+                                      </button>
+                                    )
+                                  })
+                                ) : (
+                                  <div className="px-3 py-2 text-xs text-neutral-500">
+                                    No saved workspaces
+                                  </div>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={handleOpenWorkspaceManager}
+                                  className="mt-1 flex w-full items-center justify-between rounded-lg border-t border-neutral-100 px-3 py-2 text-left text-sm text-accent-600 transition-colors hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-800/60"
+                                >
+                                  <span>Manage workspace context</span>
+                                  <span aria-hidden="true">→</span>
+                                </button>
+                              </div>
+                            ) : null}
                           </div>
 
                           <div
@@ -2711,6 +2893,7 @@ function ChatComposerComponent({
                               onClick={() => {
                                 setIsThinkingMenuOpen((open) => !open)
                                 setIsProfileMenuOpen(false)
+                                setIsWorkspaceMenuOpen(false)
                                 setIsModelMenuOpen(false)
                               }}
                               className={cn(
@@ -2719,7 +2902,17 @@ function ChatComposerComponent({
                               )}
                               title={`Reasoning effort: ${thinkingLabel(thinkingLevel)}`}
                             >
-                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <svg
+                                width="13"
+                                height="13"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
                                 <path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96-.46 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 1.98-3A2.5 2.5 0 0 1 9.5 2Z" />
                                 <path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96-.46 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-1.98-3A2.5 2.5 0 0 0 14.5 2Z" />
                               </svg>
@@ -2728,12 +2921,15 @@ function ChatComposerComponent({
                             </button>
                             {isThinkingMenuOpen && (
                               <div className="absolute bottom-full left-0 z-[200] mb-2 min-w-[10rem] overflow-hidden rounded-xl border border-neutral-200 bg-white p-1 shadow-xl animate-in fade-in slide-in-from-bottom-2 duration-150 dark:border-neutral-700 dark:bg-neutral-900">
-                                {([
-                                  ['off', 'None'],
-                                  ['low', 'Low'],
-                                  ['medium', 'Medium'],
-                                  ['high', 'High'],
-                                ] as Array<[ThinkingLevel, string]>).map(([level, label]) => (
+                                {(
+                                  [
+                                    ['off', 'None'],
+                                    ['low', 'Low'],
+                                    ['medium', 'Medium'],
+                                    ['high', 'High'],
+                                    ['adaptive', 'Adaptive'],
+                                  ] as Array<[ThinkingLevel, string]>
+                                ).map(([level, label]) => (
                                   <button
                                     key={level}
                                     type="button"
@@ -2746,7 +2942,9 @@ function ChatComposerComponent({
                                     )}
                                   >
                                     <span>{label}</span>
-                                    {thinkingLevel === level ? <span className="h-1.5 w-1.5 rounded-full bg-accent-500" /> : null}
+                                    {thinkingLevel === level ? (
+                                      <span className="h-1.5 w-1.5 rounded-full bg-accent-500" />
+                                    ) : null}
                                   </button>
                                 ))}
                               </div>
@@ -2762,48 +2960,112 @@ function ChatComposerComponent({
                               onClick={() => {
                                 setIsModelMenuOpen((prev) => !prev)
                                 setIsProfileMenuOpen(false)
+                                setIsWorkspaceMenuOpen(false)
                                 setIsThinkingMenuOpen(false)
                               }}
                               disabled={isModelSwitcherDisabled}
                               className="inline-flex h-8 max-w-[9rem] items-center rounded-full bg-primary-100/70 px-2 md:max-w-none md:px-3 text-xs font-medium text-primary-600 hover:bg-primary-200/80 dark:hover:bg-primary-800/60 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                               title={modelButtonLabel}
                             >
-                              <span className="max-w-[5.5rem] truncate sm:max-w-[8.5rem] md:max-w-[12rem]">{modelButtonLabel}</span>
+                              <span className="max-w-[5.5rem] truncate sm:max-w-[8.5rem] md:max-w-[12rem]">
+                                {modelButtonLabel}
+                              </span>
                             </button>
                             {isModelMenuOpen && (
                               <>
-                                <div className="fixed inset-0 z-[199]" onClick={() => setIsModelMenuOpen(false)} />
+                                <div
+                                  className="fixed inset-0 z-[199]"
+                                  onClick={() => setIsModelMenuOpen(false)}
+                                />
                                 <div className="absolute bottom-full left-0 mb-2 z-[200] w-[min(28rem,calc(100vw-2rem))] min-w-[18rem] origin-bottom-left overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-700 dark:bg-neutral-900 animate-in fade-in slide-in-from-bottom-2 duration-150">
                                   <div className="max-h-[20rem] overflow-y-auto overflow-x-hidden p-1">
                                     {(() => {
-                                      const allModels = modelsQuery.data?.models ?? []
-                                      const defaultProvider = modelsQuery.data?.currentProvider ?? ''
+                                      const allModels =
+                                        modelsQuery.data?.models ?? []
+                                      const defaultProvider =
+                                        modelsQuery.data?.currentProvider ?? ''
                                       if (allModels.length === 0) {
-                                        return <div className="p-4 text-center text-sm text-neutral-500">No models available</div>
+                                        return (
+                                          <div className="p-4 text-center text-sm text-neutral-500">
+                                            No models available
+                                          </div>
+                                        )
                                       }
                                       const parsed = allModels.map((m) => {
-                                        const mId = String(typeof m === 'string' ? m : m.id || m.model || m.name || 'unknown')
-                                        const mName = String(typeof m === 'string' ? m : m.name || m.displayName || m.label || m.id || m.model || m)
-                                        const mProvider = typeof m === 'string' ? defaultProvider : ((m as Record<string, unknown>).provider as string) || defaultProvider
-                                        const isLocal = typeof m !== 'string' && (m as Record<string, unknown>).description === 'local'
-                                        return { id: mId, name: mName, provider: mProvider, isLocal }
+                                        const modelRecord =
+                                          typeof m === 'string'
+                                            ? null
+                                            : (m as Record<string, unknown>)
+                                        const mId =
+                                          typeof m === 'string'
+                                            ? m
+                                            : toDisplayText(
+                                                modelRecord?.id ??
+                                                  modelRecord?.model ??
+                                                  modelRecord?.name,
+                                              ).trim() || 'unknown'
+                                        const mName =
+                                          typeof m === 'string'
+                                            ? m
+                                            : toDisplayText(
+                                                modelRecord?.name ??
+                                                  modelRecord?.displayName ??
+                                                  modelRecord?.label ??
+                                                  modelRecord?.id ??
+                                                  modelRecord?.model,
+                                              ).trim() || mId
+                                        const mProvider =
+                                          typeof m === 'string'
+                                            ? defaultProvider
+                                            : toDisplayText(
+                                                modelRecord?.provider,
+                                              ).trim() || defaultProvider
+                                        const isLocal =
+                                          modelRecord?.description === 'local'
+                                        return {
+                                          id: mId,
+                                          name: mName,
+                                          provider: mProvider,
+                                          isLocal,
+                                        }
                                       })
-                                      const pinnedEntries = parsed.filter((e) => isPinned(e.id))
-                                      const unpinnedGroups = new Map<string, typeof parsed>()
+                                      const pinnedEntries = parsed.filter((e) =>
+                                        isPinned(e.id),
+                                      )
+                                      const unpinnedGroups = new Map<
+                                        string,
+                                        typeof parsed
+                                      >()
                                       for (const entry of parsed) {
                                         if (isPinned(entry.id)) continue
-                                        const group = unpinnedGroups.get(entry.provider) ?? []
+                                        const group =
+                                          unpinnedGroups.get(entry.provider) ??
+                                          []
                                         group.push(entry)
-                                        unpinnedGroups.set(entry.provider, group)
+                                        unpinnedGroups.set(
+                                          entry.provider,
+                                          group,
+                                        )
                                       }
-                                      const renderEntry = (entry: (typeof parsed)[0]) => {
-                                        const isActive = entry.id === currentModel || `${defaultProvider}/${entry.id}` === currentModel
+                                      const renderEntry = (
+                                        entry: (typeof parsed)[0],
+                                      ) => {
+                                        const isActive =
+                                          entry.id === currentModel ||
+                                          `${defaultProvider}/${entry.id}` ===
+                                            currentModel
                                         return (
-                                          <div key={entry.id} className="group relative flex items-center">
+                                          <div
+                                            key={entry.id}
+                                            className="group relative flex items-center"
+                                          >
                                             <button
                                               type="button"
                                               onClick={() => {
-                                                handleModelSelect(entry.id, entry.provider || undefined)
+                                                handleModelSelect(
+                                                  entry.id,
+                                                  entry.provider || undefined,
+                                                )
                                                 setIsModelMenuOpen(false)
                                               }}
                                               className={`flex flex-1 items-center gap-2 px-3 py-2.5 text-left text-sm transition-colors ${
@@ -2812,9 +3074,17 @@ function ChatComposerComponent({
                                                   : 'text-neutral-700 hover:bg-neutral-50 dark:text-neutral-300 dark:hover:bg-neutral-800/50'
                                               }`}
                                             >
-                                              <span className="flex-1 truncate">{entry.name}</span>
-                                              {entry.isLocal ? <span className="text-[10px] text-neutral-400 px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-700">local</span> : null}
-                                              {isActive ? <span className="h-1.5 w-1.5 rounded-full bg-accent-500" /> : null}
+                                              <span className="flex-1 truncate">
+                                                {entry.name}
+                                              </span>
+                                              {entry.isLocal ? (
+                                                <span className="text-[10px] text-neutral-400 px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-700">
+                                                  local
+                                                </span>
+                                              ) : null}
+                                              {isActive ? (
+                                                <span className="h-1.5 w-1.5 rounded-full bg-accent-500" />
+                                              ) : null}
                                             </button>
                                             <button
                                               type="button"
@@ -2827,9 +3097,24 @@ function ChatComposerComponent({
                                                   ? 'text-accent-500 opacity-80 hover:opacity-100'
                                                   : 'text-neutral-400 opacity-0 group-hover:opacity-60 hover:!opacity-100 hover:text-accent-500'
                                               }`}
-                                              aria-label={isPinned(entry.id) ? `Unpin ${entry.name}` : `Pin ${entry.name}`}
+                                              aria-label={
+                                                isPinned(entry.id)
+                                                  ? `Unpin ${entry.name}`
+                                                  : `Pin ${entry.name}`
+                                              }
                                             >
-                                              <svg width="12" height="12" viewBox="0 0 24 24" fill={isPinned(entry.id) ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2">
+                                              <svg
+                                                width="12"
+                                                height="12"
+                                                viewBox="0 0 24 24"
+                                                fill={
+                                                  isPinned(entry.id)
+                                                    ? 'currentColor'
+                                                    : 'none'
+                                                }
+                                                stroke="currentColor"
+                                                strokeWidth="2"
+                                              >
                                                 <path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z" />
                                               </svg>
                                             </button>
@@ -2841,7 +3126,15 @@ function ChatComposerComponent({
                                           {pinnedEntries.length > 0 ? (
                                             <div className="mb-1 border-b border-neutral-200 pb-1 dark:border-neutral-700">
                                               <div className="mb-1 flex items-center gap-1 px-3 text-[11px] font-medium uppercase tracking-wider text-neutral-500">
-                                                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" className="text-accent-500">
+                                                <svg
+                                                  width="12"
+                                                  height="12"
+                                                  viewBox="0 0 24 24"
+                                                  fill="currentColor"
+                                                  stroke="currentColor"
+                                                  strokeWidth="2"
+                                                  className="text-accent-500"
+                                                >
                                                   <path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z" />
                                                 </svg>
                                                 <span>Pinned</span>
@@ -2849,12 +3142,18 @@ function ChatComposerComponent({
                                               {pinnedEntries.map(renderEntry)}
                                             </div>
                                           ) : null}
-                                          {Array.from(unpinnedGroups.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([provider, models]) => (
-                                            <div key={provider}>
-                                              <div className="px-3 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wider text-neutral-400">{provider}</div>
-                                              {models.map(renderEntry)}
-                                            </div>
-                                          ))}
+                                          {Array.from(unpinnedGroups.entries())
+                                            .sort((a, b) =>
+                                              a[0].localeCompare(b[0]),
+                                            )
+                                            .map(([provider, models]) => (
+                                              <div key={provider}>
+                                                <div className="px-3 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wider text-neutral-400">
+                                                  {provider}
+                                                </div>
+                                                {models.map(renderEntry)}
+                                              </div>
+                                            ))}
                                         </>
                                       )
                                     })()}

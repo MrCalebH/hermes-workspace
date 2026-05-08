@@ -4,7 +4,7 @@ import { useChatStream } from '../../../hooks/use-chat-stream'
 import { useChatStore } from '../../../stores/chat-store'
 import { appendHistoryMessage, chatQueryKeys } from '../chat-queries'
 import { toast } from '../../../components/ui/toast'
-import { textFromMessage } from '../utils'
+import { textFromMessage, toDisplayText } from '../utils'
 import type { ChatMessage } from '../types'
 import type { StreamingState } from '../../../stores/chat-store'
 
@@ -40,9 +40,9 @@ function extractUserMessageText(message: ChatMessage): string {
 
   // Fallback: top-level text/body/message fields (legacy / some channel adapters)
   const raw = message as Record<string, unknown>
-  for (const key of ['text', 'body', 'message']) {
-    const val = raw[key]
-    if (typeof val === 'string' && val.trim().length > 0) return val.trim()
+  for (const key of ['text', 'body', 'message', 'content', 'parts']) {
+    const text = toDisplayText(raw[key]).trim()
+    if (text.length > 0) return text
   }
 
   return ''
@@ -63,7 +63,11 @@ function attachmentSignature(message: ChatMessage): string {
     : []
   if (attachments.length === 0) return ''
   return attachments
-    .map((a) => `${String(a.name ?? '')}:${String(a.size ?? '')}`)
+    .map((a) => {
+      const name = toDisplayText(a.name).trim()
+      const size = toDisplayText(a.size).trim()
+      return `${name}:${size}`
+    })
     .sort()
     .join('|')
 }
@@ -196,7 +200,9 @@ export function useRealtimeChatHistory({
           if (
             msgText.startsWith('Pre-compaction memory flush') ||
             msgText.startsWith('Store durable memories now') ||
-            msgText.startsWith('APPEND new content only and do not overwrite') ||
+            msgText.startsWith(
+              'APPEND new content only and do not overwrite',
+            ) ||
             msgText.startsWith('A subagent task') ||
             msgText.startsWith('[Queued announce messages') ||
             msgText.startsWith('Summarize this naturally for the user') ||
@@ -429,7 +435,6 @@ export function useRealtimeChatHistory({
   const mergedMessages = useMemo(() => {
     if (effectiveSessionKey === 'new') return historyMessages
     return mergeHistoryMessages(effectiveSessionKey, historyMessages)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveSessionKey, historyMessages, mergeHistoryMessages, lastEventAt])
 
   useEffect(() => {
@@ -465,8 +470,8 @@ export function useRealtimeChatHistory({
     const textCandidates = [
       textFromMessage(latest),
       ...(Array.isArray(latest.content) ? latest.content : []).map((part) => {
-        if (part.type === 'text') return String(part.text ?? '')
-        if (part.type === 'thinking') return String(part.thinking ?? '')
+        if (part.type === 'text') return toDisplayText(part.text)
+        if (part.type === 'thinking') return toDisplayText(part.thinking)
         return ''
       }),
     ]

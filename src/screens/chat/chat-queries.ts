@@ -1,4 +1,4 @@
-import { normalizeSessions, readError } from './utils'
+import { normalizeSessions, readError, toDisplayText } from './utils'
 import type { QueryClient } from '@tanstack/react-query'
 import type {
   ChatMessage,
@@ -132,7 +132,7 @@ function normalizeMessageText(message: ChatMessage): string {
   if (Array.isArray(message.content)) {
     const text = message.content
       .map((part) => {
-        if (part.type === 'text') return String(part.text ?? '')
+        if (part.type === 'text') return toDisplayText(part.text)
         return ''
       })
       .join('')
@@ -142,9 +142,9 @@ function normalizeMessageText(message: ChatMessage): string {
 
   // Fall back to legacy top-level text/message fields (some server / channel
   // adapters use these instead of the content-array format)
-  for (const key of ['text', 'message', 'body']) {
-    const val = raw[key]
-    if (typeof val === 'string' && val.trim().length > 0) return val.trim()
+  for (const key of ['text', 'message', 'body', 'content', 'parts']) {
+    const text = toDisplayText(raw[key]).trim()
+    if (text.length > 0) return text
   }
 
   return ''
@@ -162,7 +162,11 @@ function normalizeAttachmentSignature(message: ChatMessage): string {
     : []
   if (attachments.length === 0) return ''
   return attachments
-    .map((a) => `${String(a.name ?? '')}:${String(a.size ?? '')}`)
+    .map((a) => {
+      const name = toDisplayText(a.name).trim()
+      const size = toDisplayText(a.size).trim()
+      return `${name}:${size}`
+    })
     .sort()
     .join('|')
 }
@@ -404,15 +408,16 @@ export function updateHistoryMessageByClientIdEverywhere(
   for (const [queryKey, data] of historyQueries) {
     const current = data
     const messages = Array.isArray(current?.messages) ? current.messages : []
-    let changed = false
+    const hasMatch = messages.some((message) =>
+      isMatchingClientMessage(message, normalizedClientId, optimisticId),
+    )
+    if (!hasMatch) continue
     const nextMessages = messages.map((message) => {
       if (!isMatchingClientMessage(message, normalizedClientId, optimisticId)) {
         return message
       }
-      changed = true
       return updater(message)
     })
-    if (!changed) continue
     queryClient.setQueryData(queryKey, {
       sessionKey: current?.sessionKey ?? '',
       sessionId: current?.sessionId,
@@ -470,12 +475,12 @@ export function moveHistoryMessages(
 ) {
   const fromKey = chatQueryKeys.history(fromFriendlyId, fromSessionKey)
   const toKey = chatQueryKeys.history(toFriendlyId, toSessionKey)
-  const fromData = queryClient.getQueryData(fromKey) as Record<string, unknown> | undefined
+  const fromData = queryClient.getQueryData<Record<string, unknown>>(fromKey)
   if (!fromData) return
   const messages = Array.isArray(fromData.messages) ? fromData.messages : []
   queryClient.setQueryData(toKey, {
     sessionKey: toSessionKey,
-    sessionId: (fromData as any).sessionId,
+    sessionId: fromData.sessionId,
     messages,
   })
   queryClient.removeQueries({ queryKey: fromKey, exact: true })
@@ -535,14 +540,17 @@ export function reconcileSessionDraft(
             key: toSessionKey,
             friendlyId: toFriendlyId,
             lastMessage: source.lastMessage ?? session.lastMessage,
-            updatedAt: Math.max(source.updatedAt ?? 0, session.updatedAt ?? 0) ||
+            updatedAt:
+              Math.max(source.updatedAt ?? 0, session.updatedAt ?? 0) ||
               session.updatedAt ||
               source.updatedAt,
             label: session.label ?? source.label,
             title: session.title ?? source.title,
             derivedTitle: session.derivedTitle ?? source.derivedTitle,
             titleStatus:
-              session.titleStatus === 'idle' ? source.titleStatus : session.titleStatus,
+              session.titleStatus === 'idle'
+                ? source.titleStatus
+                : session.titleStatus,
             titleSource: session.titleSource ?? source.titleSource,
             titleError: session.titleError ?? source.titleError,
           },

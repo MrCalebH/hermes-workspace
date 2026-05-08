@@ -5,8 +5,13 @@ import { chatQueryKeys, fetchSessions } from '../chat-queries'
 import { isRecentSession } from '../pending-send'
 import { filterSessionsWithTombstones } from '../session-tombstones'
 import { useSessionTitles } from '../session-title-store'
+import { toDisplayText } from '../utils'
 import type { SessionTitleInfo } from '../session-title-store'
 import type { SessionMeta } from '../types'
+
+function displayTitleValue(value: unknown): string {
+  return toDisplayText(value).trim()
+}
 
 function mergeSessionTitle(
   session: SessionMeta,
@@ -41,8 +46,9 @@ function buildSyntheticActiveSession(
 ): SessionMeta | null {
   if (!activeFriendlyId || activeFriendlyId === 'new') return null
 
-  const derivedTitle =
-    stored?.title ?? (activeFriendlyId === 'main' ? 'Hermes' : 'New Session')
+  const derivedTitle = displayTitleValue(
+    stored?.title ?? (activeFriendlyId === 'main' ? 'Hermes' : 'New Session'),
+  )
 
   return {
     key: forcedSessionKey || activeFriendlyId,
@@ -85,7 +91,10 @@ export function useChatSessions({
       (session) => session.friendlyId === activeFriendlyId,
     )
 
-    if (!activeAlreadyPresent && (forcedSessionKey || isRecentSession(activeFriendlyId))) {
+    if (
+      !activeAlreadyPresent &&
+      (forcedSessionKey || isRecentSession(activeFriendlyId))
+    ) {
       const synthetic = buildSyntheticActiveSession(
         activeFriendlyId,
         forcedSessionKey,
@@ -101,12 +110,7 @@ export function useChatSessions({
       const bTs = b.updatedAt ?? 0
       return bTs - aTs
     })
-  }, [
-    activeFriendlyId,
-    forcedSessionKey,
-    sessionsQuery.data,
-    storedTitles,
-  ])
+  }, [activeFriendlyId, forcedSessionKey, sessionsQuery.data, storedTitles])
 
   const activeSession = useMemo(() => {
     return sessions.find((session) => session.friendlyId === activeFriendlyId)
@@ -120,14 +124,19 @@ export function useChatSessions({
   const activeSessionKey = activeSession?.key ?? ''
   const activeTitle = useMemo(() => {
     if (activeSession) {
-      if (activeSession.label) return activeSession.label
-      if (activeSession.title) return activeSession.title
-      if (activeSession.derivedTitle) return activeSession.derivedTitle
+      const label = displayTitleValue(activeSession.label)
+      if (label) return label
+      const title = displayTitleValue(activeSession.title)
+      if (title) return title
+      const derivedTitle = displayTitleValue(activeSession.derivedTitle)
+      if (derivedTitle) return derivedTitle
       if (activeSession.titleStatus === 'generating') return 'Naming…'
       if (activeSession.titleStatus === 'error') return 'New Session'
       return 'New Session'
     }
-    return activeFriendlyId === 'main' ? 'Hermes' : activeFriendlyId
+    return activeFriendlyId === 'main'
+      ? 'Hermes'
+      : displayTitleValue(activeFriendlyId)
   }, [activeFriendlyId, activeSession])
 
   const sessionsError =

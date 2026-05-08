@@ -9,7 +9,7 @@ import {
   PinIcon,
 } from '@hugeicons/core-free-icons'
 import { memo, useMemo } from 'react'
-import { getMessageTimestamp } from '../../utils'
+import { getMessageTimestamp, toDisplayText } from '../../utils'
 import type { SessionMeta } from '../../types'
 import { cn } from '@/lib/utils'
 import {
@@ -54,9 +54,8 @@ function isUuidLike(value: string): boolean {
   return UUID_PATTERN.test(value.trim())
 }
 
-function normalizeTitleValue(value: string | undefined): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
+function normalizeTitleValue(value: unknown): string | null {
+  const trimmed = toDisplayText(value).trim()
   if (trimmed.length === 0) return null
   if (isUuidLike(trimmed)) return null
   return trimmed
@@ -117,7 +116,9 @@ function SessionItemComponent({
 
   const subtitle = useMemo(() => {
     if (isError) {
-      return session.titleError || 'Could not generate a title'
+      return (
+        toDisplayText(session.titleError).trim() || 'Could not generate a title'
+      )
     }
     const parts: Array<string> = []
     const formatted = formatSessionTimestamp(updatedAt)

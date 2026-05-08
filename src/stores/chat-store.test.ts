@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useChatStore } from './chat-store'
 import type { ChatMessage } from '../screens/chat/types'
 
@@ -16,6 +16,62 @@ function textMessage(
     content: [{ type: 'text', text }],
   }
 }
+
+const originalSessionStorageDescriptor = Object.getOwnPropertyDescriptor(
+  globalThis,
+  'sessionStorage',
+)
+const touchedSessions = new Set<string>()
+
+function installMemorySessionStorage(): Storage {
+  const store = new Map<string, string>()
+  const storage = {
+    get length() {
+      return store.size
+    },
+    clear() {
+      store.clear()
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null
+    },
+    removeItem(key: string) {
+      store.delete(key)
+    },
+    setItem(key: string, value: string) {
+      store.set(key, value)
+    },
+  } satisfies Storage
+
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: storage,
+  })
+
+  return storage
+}
+
+afterEach(() => {
+  for (const sessionKey of Array.from(touchedSessions)) {
+    useChatStore.getState().clearSession(sessionKey)
+    useChatStore.getState().clearSessionWaiting(sessionKey)
+  }
+  touchedSessions.clear()
+  vi.useRealTimers()
+
+  if (originalSessionStorageDescriptor) {
+    Object.defineProperty(
+      globalThis,
+      'sessionStorage',
+      originalSessionStorageDescriptor,
+    )
+  } else {
+    delete (globalThis as { sessionStorage?: Storage }).sessionStorage
+  }
+})
 
 describe('chat-store history merge ordering', () => {
   it('preserves persisted history order when messages share a timestamp', () => {
@@ -66,5 +122,39 @@ describe('chat-store history merge ordering', () => {
       'local-2',
       'local-3',
     ])
+  })
+})
+
+describe('chat-store streaming persistence', () => {
+  it('does not revive terminal streaming state from a pending debounced write', () => {
+    vi.useFakeTimers()
+    const storage = installMemorySessionStorage()
+    const sessionKey = 'stream-cleanup-session'
+    touchedSessions.add(sessionKey)
+
+    useChatStore.getState().processEvent({
+      type: 'chunk',
+      text: 'partial assistant text',
+      sessionKey,
+      runId: 'run-1',
+    })
+
+    expect(useChatStore.getState().getStreamingState(sessionKey)?.text).toBe(
+      'partial assistant text',
+    )
+    expect(storage.getItem(`claude_streaming_${sessionKey}`)).toBeNull()
+
+    useChatStore.getState().processEvent({
+      type: 'done',
+      state: 'complete',
+      sessionKey,
+      runId: 'run-1',
+    })
+
+    expect(useChatStore.getState().getStreamingState(sessionKey)).toBeNull()
+
+    vi.advanceTimersByTime(501)
+
+    expect(storage.getItem(`claude_streaming_${sessionKey}`)).toBeNull()
   })
 })

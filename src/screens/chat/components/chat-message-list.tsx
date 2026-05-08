@@ -9,6 +9,7 @@ import {
   getMessageTimestamp,
   getToolCallsFromMessage,
   textFromMessage,
+  toDisplayText,
 } from '../utils'
 import { MessageItem } from './message-item'
 import { TuiActivityCard } from './tui-activity-card'
@@ -378,7 +379,9 @@ function shouldHideSystemInjectedUserMessage(text: string): boolean {
   // Only hide messages that begin with known system-injected prompts. User
   // context summaries may quote these phrases later in the message and must
   // remain visible/persistent in the chat UI.
-  return HIDDEN_SYSTEM_USER_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
+  return HIDDEN_SYSTEM_USER_PREFIXES.some((prefix) =>
+    trimmed.startsWith(prefix),
+  )
 }
 
 function getChronologyRank(message: ChatMessage): number {
@@ -470,6 +473,67 @@ function isAssistantToolCallOnlyMessage(message: ChatMessage): boolean {
   return hasToolCalls && text.trim().length === 0
 }
 
+type TrailingToolOnlyTurnSummary = {
+  count: number
+  toolNames: Array<string>
+  hasFinalAssistantText: boolean
+}
+
+function toolNamesFromMessage(message: ChatMessage): Array<string> {
+  if (isAssistantToolCallOnlyMessage(message)) {
+    return getToolCallsFromMessage(message)
+      .map((toolCall) => toDisplayText(toolCall.name).trim())
+      .filter((name) => name.length > 0)
+  }
+
+  if (message.role === 'toolResult' || message.role === 'tool') {
+    const raw = message as Record<string, unknown>
+    const name = toDisplayText(message.toolName ?? raw.name ?? raw.tool).trim()
+    return name ? [name] : []
+  }
+
+  return []
+}
+
+export function getTrailingToolOnlyTurnSummary(
+  messages: Array<ChatMessage>,
+): TrailingToolOnlyTurnSummary | null {
+  let count = 0
+  const toolNames = new Set<string>()
+  let cursor = messages.length - 1
+
+  while (cursor >= 0) {
+    const message = messages[cursor]
+    const isToolOnly =
+      isAssistantToolCallOnlyMessage(message) ||
+      message.role === 'tool' ||
+      message.role === 'toolResult'
+    if (!isToolOnly) break
+
+    count += 1
+    for (const name of toolNamesFromMessage(message)) {
+      toolNames.add(name)
+    }
+    cursor -= 1
+  }
+
+  if (count === 0) return null
+
+  const previousMessage = cursor >= 0 ? messages[cursor] : undefined
+  const hasFinalAssistantText =
+    previousMessage !== undefined &&
+    previousMessage.role === 'assistant' &&
+    textFromMessage(previousMessage).trim().length > 0
+
+  if (!hasFinalAssistantText) return null
+
+  return {
+    count,
+    toolNames: Array.from(toolNames).sort(),
+    hasFinalAssistantText,
+  }
+}
+
 export function buildDisplayEntries(
   displayMessages: Array<ChatMessage>,
 ): Array<DisplayEntry> {
@@ -483,8 +547,12 @@ export function buildDisplayEntries(
     }
 
     if (message.role === 'tool' || message.role === 'toolResult') {
-      const previousEntry = entries[entries.length - 1]
-      if (previousEntry?.message.role === 'assistant') {
+      const previousEntry =
+        entries.length > 0 ? entries[entries.length - 1] : undefined
+      if (
+        previousEntry !== undefined &&
+        previousEntry.message.role === 'assistant'
+      ) {
         previousEntry.attachedToolMessages.push(message)
       } else if (pendingAssistantToolMessages.length > 0) {
         pendingAssistantToolMessages.push(message)
@@ -498,7 +566,10 @@ export function buildDisplayEntries(
       attachedToolMessages: [],
     }
 
-    if (message.role === 'assistant' && pendingAssistantToolMessages.length > 0) {
+    if (
+      message.role === 'assistant' &&
+      pendingAssistantToolMessages.length > 0
+    ) {
       entry.attachedToolMessages.push(...pendingAssistantToolMessages)
       pendingAssistantToolMessages = []
     }
@@ -506,12 +577,10 @@ export function buildDisplayEntries(
     entries.push(entry)
   })
 
-  if (pendingAssistantToolMessages.length > 0) {
-    const previousEntry = entries[entries.length - 1]
-    if (previousEntry?.message.role === 'assistant') {
-      previousEntry.attachedToolMessages.push(...pendingAssistantToolMessages)
-    }
-  }
+  // Intentionally drop trailing persisted tool-only assistant messages. They
+  // belong to an incomplete/hidden tool turn and should not be retroactively
+  // attached to the last visible assistant text reply.
+  pendingAssistantToolMessages = []
 
   return entries
 }
@@ -706,7 +775,7 @@ function ChatMessageListComponent({
 
       if (msg.role === 'user') {
         const rawText = (Array.isArray(msg.content) ? msg.content : [])
-          .map((part) => (part.type === 'text' ? String(part.text ?? '') : ''))
+          .map((part) => (part.type === 'text' ? toDisplayText(part.text) : ''))
           .join('')
           .trim()
         const hasAttachments =
@@ -1139,28 +1208,24 @@ function ChatMessageListComponent({
                 ? 'calling'
                 : toolCall.phase === 'failed' || toolCall.phase === 'error'
                   ? 'error'
-                  : toolCall.phase === 'calling' ||
-                      toolCall.phase === 'running'
+                  : toolCall.phase === 'calling' || toolCall.phase === 'running'
                     ? toolCall.phase
                     : 'calling',
           args: tcAny.args,
-          preview:
-            typeof tcAny.preview === 'string'
-              ? (tcAny.preview as string)
-              : undefined,
-          result:
-            typeof tcAny.result === 'string'
-              ? (tcAny.result as string)
-              : undefined,
+          preview: toDisplayText(tcAny.preview).trim() || undefined,
+          result: toDisplayText(tcAny.result).trim() || undefined,
         }
       })
     }
 
-    return liveToolActivity.map((entry, index) => ({
-      id: `live-${entry.name}-${index}`,
-      name: entry.name,
-      phase: 'running' as const,
-    }))
+    return liveToolActivity.map((entry, index) => {
+      const name = toDisplayText(entry.name).trim() || 'tool'
+      return {
+        id: `live-${name}-${index}`,
+        name,
+        phase: 'running' as const,
+      }
+    })
   }, [activeToolCalls, liveToolActivity])
 
   // Pin the last user+assistant group without adding bottom padding.
@@ -1879,9 +1944,7 @@ function ChatMessageListComponent({
                           const first = Object.values(args).find(
                             (v) => typeof v === 'string' && v.trim(),
                           )
-                          return typeof first === 'string'
-                            ? first.trim()
-                            : null
+                          return typeof first === 'string' ? first.trim() : null
                         }}
                       />
                     </div>

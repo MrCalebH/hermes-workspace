@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { chatQueryKeys, fetchHistory } from '../chat-queries'
-import { getMessageTimestamp, textFromMessage } from '../utils'
+import { getMessageTimestamp, textFromMessage, toDisplayText } from '../utils'
 import {
   cleanupExpiredPendingSends,
   clearPendingMessage,
@@ -125,7 +125,7 @@ function parseExecNotification(text: string): ExecNotification | null {
 
   if (!name) {
     const withoutPrefix = trimmed.replace(/^Exec completed[:\s-]*/i, '').trim()
-    const nameMatch = withoutPrefix.match(/^([^\(\{\[]+?)(?:\s*\(|\s*$)/)
+    const nameMatch = withoutPrefix.match(/^([^[({]+?)(?:\s*\(|\s*$)/)
     if (nameMatch) name = nameMatch[1].trim()
   }
 
@@ -165,13 +165,9 @@ function getAttachmentSignature(message: ChatMessage): string {
 
   return message.attachments
     .map((attachment) => {
-      const name = typeof attachment?.name === 'string' ? attachment.name : ''
-      const size =
-        typeof attachment?.size === 'number' ? String(attachment.size) : ''
-      const type =
-        typeof attachment?.contentType === 'string'
-          ? attachment.contentType
-          : ''
+      const name = toDisplayText(attachment.name).trim()
+      const size = toDisplayText(attachment.size).trim()
+      const type = toDisplayText(attachment.contentType).trim()
       return `${name}:${size}:${type}`
     })
     .sort()
@@ -333,10 +329,10 @@ export function useChatHistory({
       const cached = queryClient.getQueryData(historyKey)
       const optimisticMessages = Array.isArray((cached as any)?.messages)
         ? (cached as any).messages.filter((message: any) => {
-          if (message.status === 'sending') return true
-          if (message.__optimisticId) return true
-          return Boolean(message.clientId)
-        })
+            if (message.status === 'sending') return true
+            if (message.__optimisticId) return true
+            return Boolean(message.clientId)
+          })
         : []
 
       const serverData = await fetchHistory({
@@ -456,8 +452,8 @@ export function useChatHistory({
   const historyMessages = useMemo(() => {
     const messages = persistedPending
       ? mergeOptimisticHistoryMessages(rawHistoryMessages, [
-        persistedPending.optimisticMessage,
-      ])
+          persistedPending.optimisticMessage,
+        ])
       : rawHistoryMessages
     const last = messages[messages.length - 1]
     const lastId =
@@ -487,7 +483,7 @@ export function useChatHistory({
         const text = textFromMessage(msg)
         const execNotification = parseExecNotification(text)
         if (execNotification) {
-          ; (msg as any).__execNotification = execNotification
+          ;(msg as any).__execNotification = execNotification
           return true
         }
         if ((msg as any).__execNotification) {
@@ -574,7 +570,7 @@ export function useChatHistory({
           filtered.splice(i, 1)
           i--
         } else {
-          ; (msg as any).__isNarration = true
+          ;(msg as any).__isNarration = true
         }
       }
     }

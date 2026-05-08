@@ -1,12 +1,13 @@
 'use client'
 
 import { memo, useCallback, useEffect, useState } from 'react'
-import { cn } from '@/lib/utils'
+import { toDisplayText } from '../utils'
 import {
   PreviewCard,
   PreviewCardPopup,
   PreviewCardTrigger,
 } from '@/components/ui/preview-card'
+import { cn } from '@/lib/utils'
 
 const POLL_MS = 15_000
 
@@ -61,8 +62,11 @@ function ContextBarComponent({
         const contextPercent = Number(payload.contextPercent ?? 0)
         const maxTokens = Number(payload.maxTokens ?? 0)
         const usedTokens = Number(payload.usedTokens ?? 0)
-        const model = String(payload.model ?? '')
-        if (statusData?.ok && (maxTokens > 0 || usedTokens > 0 || contextPercent > 0)) {
+        const model = toDisplayText(payload.model).trim()
+        if (
+          statusData?.ok &&
+          (maxTokens > 0 || usedTokens > 0 || contextPercent > 0)
+        ) {
           setCtx({
             contextPercent,
             model,
@@ -82,7 +86,7 @@ function ContextBarComponent({
       if (data.ok) {
         setCtx({
           contextPercent: data.contextPercent ?? 0,
-          model: data.model ?? '',
+          model: toDisplayText(data.model).trim(),
           maxTokens: data.maxTokens ?? 0,
           usedTokens: data.usedTokens ?? 0,
         })

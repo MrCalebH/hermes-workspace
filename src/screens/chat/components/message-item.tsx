@@ -5,8 +5,14 @@ import {
   getMessageTimestamp,
   getToolCallsFromMessage,
   textFromMessage,
+  toDisplayText,
 } from '../utils'
 import { MessageActionsBar } from './message-actions-bar'
+import {
+  buildHermesActivitySummary,
+  shouldAutoExpandHermesActivityCard,
+} from './streaming-activity-ui'
+import { TuiActivityCard } from './tui-activity-card'
 import type { ChatAttachment, ChatMessage, ToolCallContent } from '../types'
 import type { ToolPart } from '@/components/prompt-kit/tool'
 import { AssistantAvatar, UserAvatar } from '@/components/avatars'
@@ -31,11 +37,6 @@ import {
   useChatSettingsStore,
 } from '@/hooks/use-chat-settings'
 import { cn } from '@/lib/utils'
-import {
-  buildHermesActivitySummary,
-  shouldAutoExpandHermesActivityCard,
-} from './streaming-activity-ui'
-import { TuiActivityCard } from './tui-activity-card'
 
 const WORDS_PER_TICK = 4
 const TICK_INTERVAL_MS = 50
@@ -190,7 +191,7 @@ export function buildInlineToolRenderPlan(
 
   for (const part of parts) {
     if (part.type === 'text') {
-      const text = typeof part.text === 'string' ? part.text : ''
+      const text = toDisplayText(part.text)
       if (text.length > 0) {
         plan.push({ kind: 'text', text })
       }
@@ -249,7 +250,7 @@ function extractToolResultText(msg: ChatMessage | undefined): string {
   if (Array.isArray(msg.content)) {
     const text = msg.content
       .filter((b: any) => b?.type === 'text' && b?.text)
-      .map((b: any) => b.text as string)
+      .map((b: any) => toDisplayText(b.text))
       .join('\n')
     if (text.trim()) return text
   }
@@ -292,7 +293,7 @@ function mapToolCallToToolPart(
         : undefined
 
   return {
-    type: toolCall.name || 'unknown',
+    type: toDisplayText(toolCall.name).trim() || 'unknown',
     state,
     input: toolCall.arguments,
     output,
@@ -305,9 +306,9 @@ function toolCallsSignature(message: ChatMessage): string {
   const toolCalls = getToolCallsFromMessage(message)
   return toolCalls
     .map((toolCall) => {
-      const id = toolCall.id ?? ''
-      const name = toolCall.name ?? ''
-      const partialJson = toolCall.partialJson ?? ''
+      const id = toDisplayText(toolCall.id).trim()
+      const name = toDisplayText(toolCall.name).trim()
+      const partialJson = toDisplayText(toolCall.partialJson).trim()
       const args = toolCall.arguments ? JSON.stringify(toolCall.arguments) : ''
       return `${id}|${name}|${partialJson}|${args}`
     })
@@ -318,11 +319,11 @@ function toolResultSignature(result: ChatMessage | undefined): string {
   if (!result) return 'missing'
   const content = Array.isArray(result.content) ? result.content : []
   const text = content
-    .map((part) => (part.type === 'text' ? String(part.text ?? '') : ''))
+    .map((part) => (part.type === 'text' ? toDisplayText(part.text) : ''))
     .join('')
     .trim()
   const details = result.details ? JSON.stringify(result.details) : ''
-  return `${result.toolCallId ?? ''}|${result.toolName ?? ''}|${result.isError ? '1' : '0'}|${text}|${details}`
+  return `${toDisplayText(result.toolCallId).trim()}|${toDisplayText(result.toolName).trim()}|${result.isError ? '1' : '0'}|${text}|${details}`
 }
 
 function toolResultsSignature(
@@ -371,7 +372,7 @@ function thinkingFromMessage(msg: ChatMessage): string | null {
   const parts = Array.isArray(msg.content) ? msg.content : []
   const thinkingPart = parts.find((part) => part.type === 'thinking')
   if (thinkingPart && 'thinking' in thinkingPart) {
-    return String(thinkingPart.thinking ?? '')
+    return toDisplayText(thinkingPart.thinking)
   }
   return null
 }
@@ -934,60 +935,56 @@ function ToolCallPill({ toolCall }: { toolCall: StreamToolCall }) {
   const isRunning = !isDone && !isError
   const [expanded, setExpanded] = useState(false)
   const [showMore, setShowMore] = useState(false)
+  const toolName = toDisplayText(toolCall.name).trim() || 'tool'
+  const toolNameLower = toolName.toLowerCase()
 
   const emoji =
-    TOOL_EMOJI_ICONS[toolCall.name] ??
-    (toolCall.name.includes('search')
+    TOOL_EMOJI_ICONS[toolName] ??
+    (toolNameLower.includes('search')
       ? '🔍'
-      : toolCall.name.includes('read') || toolCall.name.includes('Read')
+      : toolNameLower.includes('read')
         ? '📖'
-        : toolCall.name.includes('write') ||
-            toolCall.name.includes('Write') ||
-            toolCall.name.includes('edit') ||
-            toolCall.name.includes('Edit')
+        : toolNameLower.includes('write') || toolNameLower.includes('edit')
           ? '✏️'
-          : toolCall.name.includes('exec') ||
-              toolCall.name.includes('terminal') ||
-              toolCall.name.includes('shell')
+          : toolNameLower.includes('exec') ||
+              toolNameLower.includes('terminal') ||
+              toolNameLower.includes('shell')
             ? '💻'
-            : toolCall.name.includes('memory')
+            : toolNameLower.includes('memory')
               ? '🧠'
-              : toolCall.name.includes('browser') ||
-                  toolCall.name.includes('navigate')
+              : toolNameLower.includes('browser') ||
+                  toolNameLower.includes('navigate')
                 ? '🌐'
-                : toolCall.name.includes('image') ||
-                    toolCall.name.includes('vision')
+                : toolNameLower.includes('image') ||
+                    toolNameLower.includes('vision')
                   ? '🖼️'
-                  : toolCall.name.includes('skill')
+                  : toolNameLower.includes('skill')
                     ? '📦'
-                    : toolCall.name.includes('delegate') ||
-                        toolCall.name.includes('spawn')
+                    : toolNameLower.includes('delegate') ||
+                        toolNameLower.includes('spawn')
                       ? '🤖'
                       : '⚡')
   const verb =
-    TOOL_VERBS[toolCall.name] ??
-    (toolCall.name.includes('search')
+    TOOL_VERBS[toolName] ??
+    (toolNameLower.includes('search')
       ? 'Searching'
-      : toolCall.name.includes('read') || toolCall.name.includes('Read')
+      : toolNameLower.includes('read')
         ? 'Reading'
-        : toolCall.name.includes('write') ||
-            toolCall.name.includes('Write') ||
-            toolCall.name.includes('edit') ||
-            toolCall.name.includes('Edit')
+        : toolNameLower.includes('write') || toolNameLower.includes('edit')
           ? 'Writing'
-          : toolCall.name.includes('exec') || toolCall.name.includes('terminal')
+          : toolNameLower.includes('exec') || toolNameLower.includes('terminal')
             ? 'Executing'
-            : toolCall.name.includes('memory')
+            : toolNameLower.includes('memory')
               ? 'Remembering'
-              : toolCall.name.includes('browser')
+              : toolNameLower.includes('browser')
                 ? 'Browsing'
                 : 'Working')
   const displayName = formatToolDisplayLabel(
-    toolCall.name,
+    toolName,
     toolCall.args as Record<string, unknown> | undefined,
   )
   const label = keyArgLabel(
-    toolCall.name,
+    toolName,
     toolCall.args as Record<string, unknown> | undefined,
   )
   const truncated =
@@ -996,7 +993,7 @@ function ToolCallPill({ toolCall }: { toolCall: StreamToolCall }) {
   const elapsed = useElapsedTime(isRunning)
   const dots = useAnimatedDots()
 
-  const result = toolCall.result ?? ''
+  const result = toDisplayText(toolCall.result)
   const preview = result.slice(0, 100)
   const detail = result.slice(0, 500)
   const hasMore = result.length > 500
@@ -1181,7 +1178,7 @@ function attachmentSource(attachment: ChatAttachment | undefined): string {
 }
 
 function attachmentExtension(attachment: ChatAttachment): string {
-  const name = typeof attachment.name === 'string' ? attachment.name : ''
+  const name = toDisplayText(attachment.name)
   const fromName = name.split('.').pop()?.trim().toLowerCase() || ''
   if (fromName) return fromName
 
@@ -1344,7 +1341,7 @@ function MarkdownAttachmentCard({
 
   return (
     <MarkdownDocumentCard
-      title={`${attachment.name || 'Markdown attachment'}${ext ? ` • ${ext.toUpperCase()}` : ''}`}
+      title={`${toDisplayText(attachment.name).trim() || 'Markdown attachment'}${ext ? ` • ${ext.toUpperCase()}` : ''}`}
       content={content}
       openHref={source || undefined}
     />
@@ -1379,7 +1376,9 @@ type InlineArtifactParseResult = {
   artifacts: Array<InlineArtifact>
 }
 
-function parseArtifactAttributes(rawAttributes: string): Record<string, string> {
+function parseArtifactAttributes(
+  rawAttributes: string,
+): Record<string, string> {
   const attributes: Record<string, string> = {}
   const attributeRegex = /(\w+)=(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g
 
@@ -1477,14 +1476,17 @@ function InlineArtifactCard({ artifact }: { artifact: InlineArtifact }) {
         className="rounded-xl border p-3"
         style={{
           borderColor: 'var(--chat-assistant-border)',
-          background: 'color-mix(in srgb, var(--chat-assistant-bg) 85%, white 15%)',
+          background:
+            'color-mix(in srgb, var(--chat-assistant-bg) 85%, white 15%)',
         }}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <span aria-hidden="true">🧩</span>
-              <span className="truncate text-sm font-semibold">{artifact.title}</span>
+              <span className="truncate text-sm font-semibold">
+                {artifact.title}
+              </span>
               <span
                 className="rounded-full px-1.5 py-0.5 text-[10px] uppercase tracking-wide"
                 style={{
@@ -1506,10 +1508,17 @@ function InlineArtifactCard({ artifact }: { artifact: InlineArtifact }) {
       </div>
       <DialogRoot open={open} onOpenChange={setOpen}>
         <DialogContent className="w-[min(1100px,96vw)] max-h-[92vh]">
-          <div className="flex items-center justify-between gap-3 border-b px-4 py-3" style={{ borderColor: 'var(--theme-border)' }}>
+          <div
+            className="flex items-center justify-between gap-3 border-b px-4 py-3"
+            style={{ borderColor: 'var(--theme-border)' }}
+          >
             <div className="min-w-0">
-              <DialogTitle className="truncate text-base">{artifact.title}</DialogTitle>
-              <div className="text-xs uppercase tracking-wide opacity-70">{artifact.type}</div>
+              <DialogTitle className="truncate text-base">
+                {artifact.title}
+              </DialogTitle>
+              <div className="text-xs uppercase tracking-wide opacity-70">
+                {artifact.type}
+              </div>
             </div>
             <DialogClose>Close</DialogClose>
           </div>
@@ -1633,9 +1642,12 @@ function InlineToolSectionItem({
     toolSection.input && Object.keys(toolSection.input).length > 0
   const hasOutputData = !!(toolSection.outputText || toolSection.errorText)
   const isArtifact = toolSection.type.startsWith('artifact:')
-  const artifactKind = isArtifact ? toolSection.type.slice('artifact:'.length) : null
+  const artifactKind = isArtifact
+    ? toolSection.type.slice('artifact:'.length)
+    : null
   const artifactTitle =
-    typeof toolSection.input?.title === 'string' && toolSection.input.title.trim()
+    typeof toolSection.input?.title === 'string' &&
+    toolSection.input.title.trim()
       ? toolSection.input.title.trim()
       : 'Artifact'
   const artifactPath =
@@ -1657,14 +1669,18 @@ function InlineToolSectionItem({
         style={{
           background: 'color-mix(in srgb, var(--theme-card2) 76%, transparent)',
           borderColor: 'var(--theme-border)',
-          boxShadow: isRunning ? '0 0 0 1px color-mix(in srgb, var(--theme-accent) 18%, transparent)' : undefined,
+          boxShadow: isRunning
+            ? '0 0 0 1px color-mix(in srgb, var(--theme-accent) 18%, transparent)'
+            : undefined,
         }}
         onClick={() => setOpen((v) => !v)}
         role="button"
         tabIndex={0}
       >
         <div className="flex items-center gap-2 px-3 py-2">
-          <span className="text-sm leading-none shrink-0 opacity-80">{icon}</span>
+          <span className="text-sm leading-none shrink-0 opacity-80">
+            {icon}
+          </span>
           <span className="font-medium text-[12px] text-[var(--theme-text)]">
             {toolDisplayLabel}
           </span>
@@ -1714,7 +1730,9 @@ function InlineToolSectionItem({
               <div className="flex items-start justify-between gap-3 px-3 py-2.5">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-sm" aria-hidden="true">📄</span>
+                    <span className="text-sm" aria-hidden="true">
+                      📄
+                    </span>
                     <span className="truncate text-sm font-semibold text-[var(--theme-text)]">
                       {artifactTitle}
                     </span>
@@ -2220,12 +2238,12 @@ function MessageItemComponent({
     if (!Array.isArray(value)) return []
     return value
       .map((entry: any) => ({
-        id: typeof entry?.id === 'string' ? entry.id : '',
-        name: typeof entry?.name === 'string' ? entry.name : 'tool',
+        id: toDisplayText(entry?.id).trim(),
+        name: toDisplayText(entry?.name).trim() || 'tool',
         phase: normalizeStreamToolPhase(entry?.phase),
         args: entry?.args,
-        preview: typeof entry?.preview === 'string' ? entry.preview : undefined,
-        result: typeof entry?.result === 'string' ? entry.result : undefined,
+        preview: toDisplayText(entry?.preview).trim() || undefined,
+        result: toDisplayText(entry?.result).trim() || undefined,
       }))
       .filter((entry: any) => entry.id.length > 0)
   }, [message])
@@ -2241,7 +2259,7 @@ function MessageItemComponent({
     for (const toolCall of effectiveStreamToolCalls) {
       if (toolCall.phase !== 'calling' && toolCall.phase !== 'running') continue
       const label = formatToolDisplayLabel(
-        toolCall.name,
+        toDisplayText(toolCall.name).trim() || 'tool',
         toolCall.args as Record<string, unknown> | undefined,
       )
       if (!label || seen.has(label)) continue
@@ -2292,15 +2310,12 @@ function MessageItemComponent({
           ? outputText || 'Unknown error'
           : undefined
         const toolType =
-          (typeof toolMessage.toolName === 'string' &&
-            toolMessage.toolName.trim()) ||
+          toDisplayText(toolMessage.toolName).trim() ||
           parseToolNameFromMessageText(messageText)
         return {
           key:
-            (typeof (toolMessage as any).id === 'string' &&
-              (toolMessage as any).id) ||
-            (typeof toolMessage.toolCallId === 'string' &&
-              toolMessage.toolCallId) ||
+            toDisplayText((toolMessage as any).id).trim() ||
+            toDisplayText(toolMessage.toolCallId).trim() ||
             `${toolType}-${index}`,
           type: toolType,
           input: readToolArgs(toolMessage.details),
@@ -2314,8 +2329,7 @@ function MessageItemComponent({
   const streamToolSections = useMemo<Array<InlineToolSection>>(
     () =>
       effectiveStreamToolCalls.map((toolCall, index) => {
-        const outputText =
-          typeof toolCall.result === 'string' ? toolCall.result : ''
+        const outputText = toDisplayText(toolCall.result)
         const isError = toolCall.phase === 'error'
         const isComplete =
           toolCall.phase === 'done' ||
@@ -2323,14 +2337,15 @@ function MessageItemComponent({
           toolCall.phase === 'completed' ||
           toolCall.phase === 'result' ||
           outputText.length > 0
+        const toolName = toDisplayText(toolCall.name).trim() || 'tool'
         return {
-          key: toolCall.id || `${toolCall.name}-${index}`,
-          type: toolCall.name,
+          key: toDisplayText(toolCall.id).trim() || `${toolName}-${index}`,
+          type: toolName,
           input:
             toolCall.args && typeof toolCall.args === 'object'
               ? (toolCall.args as Record<string, unknown>)
               : undefined,
-          preview: toolCall.preview,
+          preview: toDisplayText(toolCall.preview).trim() || undefined,
           outputText,
           errorText: isError ? outputText || 'Tool failed' : undefined,
           state: isError
@@ -2619,7 +2634,10 @@ function MessageItemComponent({
                       >
                         <img
                           src={source}
-                          alt={attachment.name || 'Attached image'}
+                          alt={
+                            toDisplayText(attachment.name).trim() ||
+                            'Attached image'
+                          }
                           className="max-h-64 w-auto max-w-full object-contain"
                           loading="lazy"
                         />
@@ -2633,7 +2651,11 @@ function MessageItemComponent({
                     if (mdContent.trim().length > 0) {
                       return (
                         <MarkdownAttachmentCard
-                          key={attachment.id || attachment.name || source}
+                          key={
+                            toDisplayText(attachment.id).trim() ||
+                            toDisplayText(attachment.name).trim() ||
+                            source
+                          }
                           attachment={attachment}
                         />
                       )
@@ -2651,7 +2673,7 @@ function MessageItemComponent({
                     >
                       <span>📄</span>
                       <span className="truncate">
-                        {attachment.name || 'Attachment'}
+                        {toDisplayText(attachment.name).trim() || 'Attachment'}
                       </span>
                       <span className="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] uppercase text-primary-600">
                         {ext || 'file'}
@@ -2718,12 +2740,14 @@ function MessageItemComponent({
                   ) : null}
                   {parsedInlineArtifacts.artifacts.length > 0 ? (
                     <div className="mt-3 flex flex-col gap-3">
-                      {parsedInlineArtifacts.artifacts.map((artifact, index) => (
-                        <InlineArtifactCard
-                          key={`${artifact.title}-${artifact.type}-${index}`}
-                          artifact={artifact}
-                        />
-                      ))}
+                      {parsedInlineArtifacts.artifacts.map(
+                        (artifact, index) => (
+                          <InlineArtifactCard
+                            key={`${toDisplayText(artifact.title).trim()}-${toDisplayText(artifact.type).trim()}-${index}`}
+                            artifact={artifact}
+                          />
+                        ),
+                      )}
                     </div>
                   ) : null}
                   {effectiveIsStreaming && parsedInlineArtifacts.cleanedText ? (

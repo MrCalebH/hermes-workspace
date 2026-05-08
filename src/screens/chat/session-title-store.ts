@@ -1,6 +1,7 @@
 'use client'
 
 import { useSyncExternalStore } from 'react'
+import { toDisplayText } from './utils'
 
 type TitleSource = 'auto' | 'manual'
 
@@ -49,11 +50,9 @@ function ensureLoaded() {
               const normalized: PersistedTitle = {}
               // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- runtime safety
               if (value && typeof value === 'object') {
-                if (
-                  typeof value.title === 'string' &&
-                  value.title.trim().length > 0
-                ) {
-                  normalized.title = value.title.trim()
+                const title = toDisplayText(value.title).trim()
+                if (title.length > 0) {
+                  normalized.title = title
                 }
                 if (value.source === 'auto' || value.source === 'manual') {
                   normalized.source = value.source
@@ -167,7 +166,7 @@ export function updateSessionTitleState(
   const nextRuntime: RuntimeState = { ...prevRuntime }
 
   if ('title' in patch) {
-    const nextTitle = patch.title?.trim() ?? ''
+    const nextTitle = toDisplayText(patch.title).trim()
     if (nextTitle.length > 0) {
       nextPersisted = {
         ...nextPersisted,

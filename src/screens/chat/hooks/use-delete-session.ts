@@ -7,7 +7,7 @@ import {
 } from '../chat-queries'
 import { clearPendingSendForSession, resetPendingSend } from '../pending-send'
 import { clearSessionDeleted, markSessionDeleted } from '../session-tombstones'
-import { readError } from '../utils'
+import { readError, toDisplayText } from '../utils'
 import { clearSessionTitleState } from '../session-title-store'
 
 export type DeleteSessionResult = {
@@ -68,7 +68,11 @@ export function useDeleteSession(): DeleteSessionResult {
         )
       }
       clearSessionDeleted(_payload.sessionKey || _payload.friendlyId)
-      setError(err instanceof Error ? err.message : String(err))
+      setError(
+        err instanceof Error
+          ? err.message
+          : toDisplayText(err).trim() || 'Failed to delete session',
+      )
     },
     onSuccess: function onSuccess(payload) {
       if (payload.isActive) {

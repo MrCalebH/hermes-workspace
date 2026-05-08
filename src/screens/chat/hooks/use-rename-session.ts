@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { chatQueryKeys } from '../chat-queries'
-import { readError } from '../utils'
+import { readError, toDisplayText } from '../utils'
 import { updateSessionTitleState } from '../session-title-store'
 
 export type RenameSessionResult = {
@@ -80,7 +80,11 @@ export function useRenameSession(): RenameSessionResult {
           context.previousSessions,
         )
       }
-      setError(err instanceof Error ? err.message : String(err))
+      setError(
+        err instanceof Error
+          ? err.message
+          : toDisplayText(err).trim() || 'Failed to rename session',
+      )
     },
     onSuccess: function onSuccess(payload) {
       const targetId = payload.friendlyId || payload.sessionKey

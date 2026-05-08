@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Folder01Icon } from '@hugeicons/core-free-icons'
+import { toDisplayText } from '../utils'
 import { Button } from '@/components/ui/button'
 import {
   TooltipContent,
@@ -64,7 +65,7 @@ function formatMobileSessionTitle(rawTitle: string): string {
   return title
 }
 
-type ThinkingLevel = 'off' | 'low' | 'adaptive'
+type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'adaptive'
 
 type ChatHeaderProps = {
   activeTitle: string
@@ -299,7 +300,6 @@ function ChatHeaderComponent({
           </button>
 
           <div className="flex-1" />
-
         </div>
       </div>
     )
@@ -428,19 +428,20 @@ function ChatHeaderComponent({
                       .filter((s) => {
                         if (!sessionSearch.trim()) return true
                         const q = sessionSearch.toLowerCase()
+                        const title = toDisplayText(
+                          s.label || s.derivedTitle || s.title,
+                        ).toLowerCase()
                         return (
-                          (s.label || s.derivedTitle || s.title || '')
-                            .toLowerCase()
-                            .includes(q) ||
+                          title.includes(q) ||
                           s.friendlyId?.toLowerCase().includes(q)
                         )
                       })
                       .slice(0, 20)
                       .map((s) => {
                         const label =
-                          s.label ||
-                          s.derivedTitle ||
-                          s.title ||
+                          toDisplayText(
+                            s.label || s.derivedTitle || s.title,
+                          ).trim() ||
                           s.friendlyId?.slice(0, 8) ||
                           'Session'
                         const isActive =

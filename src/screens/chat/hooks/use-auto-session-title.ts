@@ -6,7 +6,7 @@ import {
   updateSessionTitleState,
   useSessionTitleInfo,
 } from '../session-title-store'
-import { textFromMessage } from '../utils'
+import { textFromMessage, toDisplayText } from '../utils'
 import type { ChatMessage, SessionMeta } from '../types'
 
 const MAX_TITLE_LENGTH = 50
@@ -179,7 +179,10 @@ export function useAutoSessionTitle({
     onError: (error, payload) => {
       updateSessionTitleState(payload.friendlyId, {
         status: 'error',
-        error: error instanceof Error ? error.message : String(error ?? ''),
+        error:
+          error instanceof Error
+            ? error.message
+            : toDisplayText(error).trim() || 'Failed to update title',
       })
     },
   })

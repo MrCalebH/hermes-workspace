@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { toDisplayText } from '../screens/chat/utils'
 import type {
   ChatMessage,
   MessageContent,
@@ -7,7 +8,7 @@ import type {
   ToolCallContent,
 } from '../screens/chat/types'
 
-let _streamingPersistTimer: ReturnType<typeof setTimeout> | null = null
+const streamingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 export type ChatStreamEvent =
   | {
@@ -155,13 +156,28 @@ function persistStreamingState(
   state: StreamingState,
 ): void {
   if (typeof sessionStorage === 'undefined') return
-  if (_streamingPersistTimer) clearTimeout(_streamingPersistTimer)
-  _streamingPersistTimer = setTimeout(() => {
+  const existingTimer = streamingPersistTimers.get(sessionKey)
+  if (existingTimer) clearTimeout(existingTimer)
+
+  const timer = setTimeout(() => {
+    streamingPersistTimers.delete(sessionKey)
     sessionStorage.setItem(
       `claude_streaming_${sessionKey}`,
       JSON.stringify({ ...state, _savedAt: Date.now() }),
     )
   }, 500)
+  streamingPersistTimers.set(sessionKey, timer)
+}
+
+function removeStreamingState(sessionKey: string): void {
+  const existingTimer = streamingPersistTimers.get(sessionKey)
+  if (existingTimer) {
+    clearTimeout(existingTimer)
+    streamingPersistTimers.delete(sessionKey)
+  }
+
+  if (typeof sessionStorage === 'undefined') return
+  sessionStorage.removeItem(`claude_streaming_${sessionKey}`)
 }
 
 export function restoreStreamingState(
@@ -396,11 +412,10 @@ function stripFinalTagsFromMessage(msg: ChatMessage): ChatMessage {
   if (Array.isArray(msg.content)) {
     const nextContent = msg.content.map((part) => {
       if (part.type !== 'text') return part
-      const raw = (part as any).text ?? ''
-      const stripped = stripFinalTags(
-        typeof raw === 'string' ? raw : String(raw),
-      )
-      if (stripped === raw) return part
+      const raw = (part as any).text
+      const text = toDisplayText(raw)
+      const stripped = stripFinalTags(text)
+      if (stripped === text) return part
       modified = true
       return { ...part, text: stripped }
     })
@@ -573,7 +588,7 @@ function getAttachmentSignature(msg: ChatMessage | null | undefined): string {
   if (attachments.length === 0) return ''
   return attachments
     .map((attachment) => {
-      return `${normalizeString(attachment.name)}:${String(attachment.size ?? '')}`
+      return `${toDisplayText(attachment.name).trim()}:${toDisplayText(attachment.size)}`
     })
     .sort()
     .join('|')
@@ -598,12 +613,10 @@ function messageMultipartSignature(
     ? msg.content
         .map((part) => {
           if (part.type === 'text')
-            return `t:${String((part as any).text ?? '').trim()}`
+            return `t:${toDisplayText((part as any).text).trim()}`
           if (part.type === 'thinking')
-            return `h:${String((part as any).thinking ?? '').trim()}`
-          if (part.type === 'toolCall')
-            return `tc:${String((part as any).id ?? '')}:${String((part as any).name ?? '')}`
-          return `p:${String((part as any).type ?? '')}`
+            return `h:${toDisplayText((part as any).thinking).trim()}`
+          return `tc:${toDisplayText((part as any).id)}:${toDisplayText((part as any).name)}`
         })
         .join('|')
     : ''
@@ -611,10 +624,10 @@ function messageMultipartSignature(
   // so that legacy-format messages still produce a meaningful signature.
   if (!content) {
     const raw = msg as Record<string, unknown>
-    for (const key of ['text', 'body', 'message']) {
-      const val = raw[key]
-      if (typeof val === 'string' && val.trim().length > 0) {
-        content = `t:${stripFinalTags(val.trim())}`
+    for (const key of ['text', 'body', 'message', 'content', 'parts']) {
+      const text = toDisplayText(raw[key]).trim()
+      if (text.length > 0) {
+        content = `t:${stripFinalTags(text)}`
         break
       }
     }
@@ -623,7 +636,7 @@ function messageMultipartSignature(
     ? (msg as any).attachments
         .map(
           (attachment: any) =>
-            `${String(attachment?.name ?? '')}:${String(attachment?.size ?? '')}:${String(attachment?.contentType ?? '')}`,
+            `${toDisplayText(attachment?.name)}:${toDisplayText(attachment?.size)}:${toDisplayText(attachment?.contentType)}`,
         )
         .join('|')
     : ''
@@ -664,8 +677,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   setSessionWaiting: (sessionKey, runId) => {
+    const previousMeta = (
+      get().waitingSessionMeta as Partial<
+        Record<string, { since: number; runId: string | null }>
+      >
+    )[sessionKey]
     const meta = {
-      since: get().waitingSessionMeta[sessionKey]?.since ?? Date.now(),
+      since: previousMeta?.since ?? Date.now(),
       runId: runId ?? null,
     }
     const nextKeys = new Set(get().waitingSessionKeys)
@@ -1022,9 +1040,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
           // ToolCallPill can render them even after streaming state is cleared.
           // Fast tool runs clear streaming state before React renders — embedding
           // __streamToolCalls ensures pills survive in the history message.
-          const streamToolCallsToEmbed = streaming?.toolCalls?.length
-            ? streaming.toolCalls
-            : undefined
+          const streamToolCallsToEmbed =
+            streaming && streaming.toolCalls.length > 0
+              ? streaming.toolCalls
+              : undefined
           completeMessage = {
             ...cleanedMessage,
             timestamp: getMessageEventTime(cleanedMessage) ?? now,
@@ -1139,9 +1158,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // injects an invisible streaming placeholder that causes a blank gap.
         streamingMap.delete(sessionKey)
         set({ streamingState: streamingMap, lastEventAt: now })
-        if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.removeItem(`claude_streaming_${sessionKey}`)
-        }
+        removeStreamingState(sessionKey)
         break
       }
     }
@@ -1160,6 +1177,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const streaming = new Map(get().streamingState)
     messages.delete(sessionKey)
     streaming.delete(sessionKey)
+    removeStreamingState(sessionKey)
     set({ realtimeMessages: messages, streamingState: streaming })
   },
 
@@ -1171,13 +1189,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   clearStreamingSession: (sessionKey) => {
     const streaming = new Map(get().streamingState)
-    if (!streaming.has(sessionKey)) return
+    const hadStreaming = streaming.has(sessionKey)
+    removeStreamingState(sessionKey)
+    if (!hadStreaming) return
     streaming.delete(sessionKey)
     set({ streamingState: streaming })
   },
 
   clearAllStreaming: () => {
-    if (get().streamingState.size === 0) return
+    const streaming = get().streamingState
+    if (streaming.size === 0) return
+    for (const sessionKey of streaming.keys()) {
+      removeStreamingState(sessionKey)
+    }
     set({ streamingState: new Map() })
   },
 
@@ -1233,11 +1257,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
           rtAttachments.length == histAttachments.length
         ) {
           const rtSig = rtAttachments
-            .map((a) => `${normalizeString(a.name)}:${String(a.size ?? '')}`)
+            .map((a) => {
+              const name = toDisplayText(a.name).trim()
+              const size = toDisplayText(a.size).trim()
+              return `${name}:${size}`
+            })
             .sort()
             .join('|')
           const histSig = histAttachments
-            .map((a) => `${normalizeString(a.name)}:${String(a.size ?? '')}`)
+            .map((a) => {
+              const name = toDisplayText(a.name).trim()
+              const size = toDisplayText(a.size).trim()
+              return `${name}:${size}`
+            })
             .sort()
             .join('|')
           if (rtSig && rtSig === histSig) return true
@@ -1293,11 +1325,8 @@ function extractTextFromContent(
   if (!content || !Array.isArray(content)) return ''
   return stripFinalTags(
     content
-      .filter(
-        (c): c is TextContent =>
-          c.type === 'text' && typeof (c as any).text === 'string',
-      )
-      .map((c) => c.text)
+      .filter((c): c is TextContent => c.type === 'text')
+      .map((c) => toDisplayText((c as any).text))
       .join('\n')
       .trim(),
   )
@@ -1318,10 +1347,9 @@ function extractMessageText(msg: ChatMessage | null | undefined): string {
   if (fromContent.length > 0) return fromContent
 
   const raw = msg as Record<string, unknown>
-  for (const key of ['text', 'body', 'message']) {
-    const val = raw[key]
-    if (typeof val === 'string' && val.trim().length > 0)
-      return stripFinalTags(val.trim())
+  for (const key of ['text', 'body', 'message', 'content', 'parts']) {
+    const text = toDisplayText(raw[key]).trim()
+    if (text.length > 0) return stripFinalTags(text)
   }
   return ''
 }

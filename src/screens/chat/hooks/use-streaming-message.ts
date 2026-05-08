@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ChatAttachment, ChatMessage } from '../types'
+import { toDisplayText } from '../utils'
+import type { ChatAttachment, ChatMessage, MessageContent } from '../types'
 import { readResolvedSessionHeaders } from '@/lib/send-stream-session-headers'
 import { useChatStore } from '@/stores/chat-store'
 import { pushActivity } from '@/components/inspector/activity-store'
@@ -23,16 +24,81 @@ export function shouldResolveStreamSession({
   // No change → nothing to resolve
   if (resolvedSessionKey === currentSessionKey) return false
   // Bootstrap keys (new, main) should resolve once to a concrete session
-  if (requestedSessionKey === 'new' || requestedSessionKey === 'main') return true
+  if (requestedSessionKey === 'new' || requestedSessionKey === 'main')
+    return true
   // Concrete session → never promote a different backend ID
   return false
 }
 
-type StreamingState = {
+export type StreamingState = {
   isStreaming: boolean
   streamingMessageId: string | null
   streamingText: string
   error: string | null
+}
+
+type TerminalStreamStateInput =
+  | { reason: 'complete'; finalText?: string }
+  | { reason: 'error'; error: string }
+  | { reason: 'abort' }
+
+export function terminalStreamingState(
+  input: TerminalStreamStateInput,
+): StreamingState {
+  return {
+    isStreaming: false,
+    streamingMessageId: null,
+    streamingText: input.reason === 'complete' ? (input.finalText ?? '') : '',
+    error: input.reason === 'error' ? input.error : null,
+  }
+}
+
+type TerminalSessionCleanupStore = {
+  clearStreamingSession: (sessionKey: string) => void
+  clearSessionWaiting: (sessionKey: string) => void
+}
+
+export function clearTerminalSessionVisualState(
+  sessionKey: string,
+  store: TerminalSessionCleanupStore = useChatStore.getState(),
+): void {
+  if (!sessionKey) return
+  store.clearStreamingSession(sessionKey)
+  store.clearSessionWaiting(sessionKey)
+}
+
+export function isDoneSseData(data: string): boolean {
+  return data.trim() === '[DONE]'
+}
+
+export function isCurrentStreamGeneration(
+  currentGeneration: number,
+  streamGeneration: number,
+): boolean {
+  return currentGeneration === streamGeneration
+}
+
+type TerminalStreamClosureOutcome =
+  | { type: 'complete' }
+  | { type: 'error'; error: string }
+
+export function terminalStreamClosureOutcome(
+  streamText: string,
+): TerminalStreamClosureOutcome {
+  return streamText.length > 0
+    ? { type: 'complete' }
+    : { type: 'error', error: 'Hermes Agent connection closed' }
+}
+
+export function doneStreamErrorMessage(payload: unknown): string | null {
+  if (!isRecord(payload)) return null
+  const doneState = toDisplayText(payload.state).trim()
+  if (doneState !== 'error') return null
+  return (
+    toDisplayText(
+      payload.errorMessage ?? payload.error ?? payload.message,
+    ).trim() || 'Stream error'
+  )
 }
 
 type StreamLifecyclePhase =
@@ -51,13 +117,161 @@ type StreamChunk = {
   chunk?: string
 }
 
-type StepUsagePayload = {
+export type StepUsagePayload = {
   inputTokens?: number
   outputTokens?: number
   cacheRead?: number
   cacheWrite?: number
   contextPercent?: number
   model?: string
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function extractTextFromMessageLike(value: unknown): string {
+  if (!isRecord(value)) return ''
+
+  if (Array.isArray(value.content)) {
+    const text = value.content
+      .map((part) => {
+        if (!isRecord(part)) return ''
+        return toDisplayText(part.type).trim() === 'text'
+          ? toDisplayText(part.text)
+          : ''
+      })
+      .join('')
+    if (text.trim().length > 0) return text
+  }
+
+  for (const key of ['text', 'body', 'message', 'content', 'parts']) {
+    const text = toDisplayText(value[key])
+    if (text.trim().length > 0) return text
+  }
+
+  return ''
+}
+
+function extractThinkingFromMessageLike(value: unknown): string {
+  if (!isRecord(value)) return ''
+
+  if (Array.isArray(value.content)) {
+    const thinking = value.content
+      .map((part) => {
+        if (!isRecord(part)) return ''
+        return toDisplayText(part.type).trim() === 'thinking'
+          ? toDisplayText(part.thinking)
+          : ''
+      })
+      .join('')
+    if (thinking.trim().length > 0) return thinking
+  }
+
+  return toDisplayText(value.thinking)
+}
+
+export function completedStreamText(input: {
+  payload?: unknown
+  fallbackText?: string
+}): string {
+  if (input.fallbackText && input.fallbackText.length > 0) {
+    return input.fallbackText
+  }
+
+  const payload = isRecord(input.payload) ? input.payload : null
+  if (!payload) return ''
+
+  const messageText = extractTextFromMessageLike(payload.message)
+  if (messageText.trim().length > 0) return messageText
+
+  const payloadText = extractTextFromMessageLike(payload)
+  return payloadText.trim().length > 0 ? payloadText : ''
+}
+
+function normalizeCompletionContent(
+  sourceMessage: unknown,
+  fallbackText: string,
+  fallbackThinking: string,
+): Array<MessageContent> {
+  const normalized: Array<MessageContent> = []
+  let hasText = false
+  let hasThinking = false
+
+  if (isRecord(sourceMessage) && Array.isArray(sourceMessage.content)) {
+    for (const part of sourceMessage.content) {
+      if (!isRecord(part)) continue
+      const type = toDisplayText(part.type).trim()
+      if (type === 'text') {
+        if (fallbackText.trim().length > 0) continue
+        const text = toDisplayText(part.text)
+        if (text.trim().length > 0) hasText = true
+        normalized.push({ ...part, type: 'text', text } as MessageContent)
+        continue
+      }
+      if (type === 'thinking') {
+        const thinking = toDisplayText(part.thinking)
+        if (thinking.trim().length > 0) hasThinking = true
+        normalized.push({
+          ...part,
+          type: 'thinking',
+          thinking,
+        } as MessageContent)
+        continue
+      }
+      if (type === 'toolCall') {
+        normalized.push({ ...part, type: 'toolCall' } as MessageContent)
+      }
+    }
+  }
+
+  if (!hasThinking && fallbackThinking.trim().length > 0) {
+    normalized.unshift({ type: 'thinking', thinking: fallbackThinking })
+  }
+
+  if (!hasText && fallbackText.trim().length > 0) {
+    normalized.push({ type: 'text', text: fallbackText })
+  }
+
+  return normalized
+}
+
+export function buildCompletedStreamMessage(input: {
+  payload?: unknown
+  fallbackText?: string
+  thinking?: string
+  usage?: StepUsagePayload
+  timestamp?: number
+}): ChatMessage {
+  const payload = isRecord(input.payload) ? input.payload : {}
+  const sourceMessage = isRecord(payload.message) ? payload.message : payload
+  const finalText = completedStreamText({
+    payload,
+    fallbackText: input.fallbackText,
+  })
+  const thinking =
+    input.thinking && input.thinking.trim().length > 0
+      ? input.thinking
+      : extractThinkingFromMessageLike(sourceMessage)
+  const baseFields = isRecord(sourceMessage) ? { ...sourceMessage } : {}
+  delete baseFields.message
+  delete baseFields.state
+  delete baseFields.errorMessage
+
+  const rawTimestamp = baseFields.timestamp
+  const timestamp =
+    typeof rawTimestamp === 'number' && Number.isFinite(rawTimestamp)
+      ? rawTimestamp
+      : (input.timestamp ?? Date.now())
+
+  return {
+    ...baseFields,
+    role: toDisplayText(baseFields.role).trim() || 'assistant',
+    content: normalizeCompletionContent(sourceMessage, finalText, thinking),
+    timestamp,
+    __streamingStatus: 'complete',
+    ...(input.usage ?? {}),
+  }
 }
 
 type PortableHistoryMessage = {
@@ -143,6 +357,7 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
   const unregisterSendStreamRun = useChatStore((s) => s.unregisterSendStreamRun)
   const processStoreEvent = useChatStore((s) => s.processEvent)
   const clearStreamingSession = useChatStore((s) => s.clearStreamingSession)
+  const clearSessionWaiting = useChatStore((s) => s.clearSessionWaiting)
 
   const ACCEPTED_NO_ACTIVITY_TIMEOUT_MS = acceptedTimeoutMs ?? 120_000
   const HANDOFF_NO_ACTIVITY_TIMEOUT_MS = handoffTimeoutMs ?? 300_000
@@ -168,6 +383,18 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
     }
   }, [unregisterSendStreamRun])
 
+  const clearTerminalVisualState = useCallback(
+    (sessionKey = activeSessionKeyRef.current) => {
+      stopFrame()
+      clearHandoffTimer()
+      clearTerminalSessionVisualState(sessionKey, {
+        clearStreamingSession,
+        clearSessionWaiting,
+      })
+    },
+    [clearHandoffTimer, clearSessionWaiting, clearStreamingSession, stopFrame],
+  )
+
   const resetActiveStreamState = useCallback(
     (nextSessionKey?: string) => {
       stopFrame()
@@ -178,7 +405,10 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
         clearTimeout(delayedUnregisterTimerRef.current)
         delayedUnregisterTimerRef.current = null
       }
-      clearStreamingSession(activeSessionKeyRef.current)
+      clearTerminalSessionVisualState(activeSessionKeyRef.current, {
+        clearStreamingSession,
+        clearSessionWaiting,
+      })
       if (nextSessionKey) {
         activeSessionKeyRef.current = nextSessionKey
       }
@@ -197,7 +427,13 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
         error: null,
       })
     },
-    [clearHandoffTimer, clearSendStreamRun, clearStreamingSession, stopFrame],
+    [
+      clearHandoffTimer,
+      clearSendStreamRun,
+      clearSessionWaiting,
+      clearStreamingSession,
+      stopFrame,
+    ],
   )
 
   const markActivity = useCallback(() => {
@@ -223,25 +459,18 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
       if (finishedRef.current) return
       finishedRef.current = true
       eventSourceRef.current = null
-      stopFrame()
       lifecyclePhaseRef.current = 'error'
-      clearHandoffTimer()
+      clearTerminalVisualState()
       clearSendStreamRun()
-      clearStreamingSession(activeSessionKeyRef.current)
+      thinkingRef.current = ''
+      stepUsageRef.current = {}
       setState((prev) => ({
         ...prev,
-        isStreaming: false,
-        error: message,
+        ...terminalStreamingState({ reason: 'error', error: message }),
       }))
       onError?.(message)
     },
-    [
-      clearHandoffTimer,
-      clearSendStreamRun,
-      clearStreamingSession,
-      onError,
-      stopFrame,
-    ],
+    [clearSendStreamRun, clearTerminalVisualState, onError],
   )
 
   const schedulePostAcceptanceTimeout = useCallback(
@@ -380,8 +609,8 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
       if (finishedRef.current) return
       finishedRef.current = true
       eventSourceRef.current = null
-      stopFrame()
       lifecyclePhaseRef.current = 'complete'
+      stopFrame()
       clearHandoffTimer()
       // Delay runId unregistration so chat-events dedup continues filtering
       // for a few seconds after completion — prevents late duplicate messages
@@ -398,58 +627,78 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
         }, 5000)
       }
 
-      const finalText = fullTextRef.current
-      const thinking = thinkingRef.current
+      const finalText = completedStreamText({
+        payload,
+        fallbackText: fullTextRef.current,
+      })
+      const message = buildCompletedStreamMessage({
+        payload,
+        fallbackText: finalText,
+        thinking: thinkingRef.current,
+        usage: stepUsageRef.current,
+        timestamp: Date.now(),
+      })
+      fullTextRef.current = finalText
       renderedTextRef.current = finalText
       targetTextRef.current = finalText
 
+      processStoreEvent({
+        type: 'done',
+        state: 'final',
+        message,
+        runId: completedRunId ?? undefined,
+        sessionKey: activeSessionKeyRef.current,
+        transport: 'send-stream',
+      })
+      clearTerminalVisualState()
+      thinkingRef.current = ''
+      stepUsageRef.current = {}
+
       setState((prev) => ({
         ...prev,
-        isStreaming: false,
-        streamingText: finalText,
+        ...terminalStreamingState({ reason: 'complete', finalText }),
       }))
-
-      const message: ChatMessage = {
-        role: 'assistant',
-        content: [
-          ...(thinking ? [{ type: 'thinking' as const, thinking }] : []),
-          { type: 'text' as const, text: finalText },
-        ],
-        timestamp: Date.now(),
-        __streamingStatus: 'complete',
-        ...stepUsageRef.current,
-        ...(payload as Record<string, unknown>),
-      }
 
       onComplete?.(message)
     },
-    [clearHandoffTimer, onComplete, stopFrame, unregisterSendStreamRun],
+    [
+      clearTerminalVisualState,
+      clearHandoffTimer,
+      onComplete,
+      processStoreEvent,
+      stopFrame,
+      unregisterSendStreamRun,
+    ],
   )
 
   const processEvent = useCallback(
     (event: string, data: unknown) => {
-      const payload = data as Record<string, unknown>
+      const payload = isRecord(data) ? data : {}
 
       // [DEBUG TUI] Log every SSE event so we can see whether tool.* events arrive
       // from Hermes Agent through Workspace. Toggle off by setting
       // localStorage.removeItem('hermes:debug:sse')
       if (
         typeof window !== 'undefined' &&
-        window.localStorage?.getItem('hermes:debug:sse') === '1'
+        window.localStorage.getItem('hermes:debug:sse') === '1'
       ) {
-        // eslint-disable-next-line no-console
         console.log(
           '[hermes-sse]',
           event,
-          (payload?.name as string) || '',
-          (payload?.phase as string) || '',
+          toDisplayText(payload.name).trim(),
+          toDisplayText(payload.phase).trim(),
           payload,
         )
       }
 
       // hb_signal/keepalive events from server: just mark activity, never let them
       // surface as user-visible thinking or tool rows.
-      if (event === 'hb_signal' || event === 'heartbeat' || event === 'keepalive' || event === 'ping') {
+      if (
+        event === 'hb_signal' ||
+        event === 'heartbeat' ||
+        event === 'keepalive' ||
+        event === 'ping'
+      ) {
         markActivity()
         return
       }
@@ -482,7 +731,7 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
             }
           }
           // Register runId so chat-events skips duplicate chunks for this run
-          const runId = payload.runId as string | undefined
+          const runId = toDisplayText(payload.runId).trim()
           if (runId) {
             activeRunIdRef.current = runId
             registerSendStreamRun(runId)
@@ -496,15 +745,15 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
           processStoreEvent({
             type: 'chunk',
             text: '',
-            runId: runId ?? undefined,
+            runId: runId || undefined,
             sessionKey: activeSessionKeyRef.current,
             transport: 'send-stream',
           })
-          onStarted?.({ runId: runId ?? null })
+          onStarted?.({ runId: runId || null })
           break
         }
         case 'assistant': {
-          const text = (payload as { text?: string }).text ?? ''
+          const text = toDisplayText((payload as { text?: unknown }).text)
           if (text) {
             markActivity()
             processStoreEvent({
@@ -522,8 +771,9 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
           const chunk = payload as StreamChunk
           const fullReplace =
             (chunk as Record<string, unknown>).fullReplace === true
-          const newText =
-            chunk.delta ?? chunk.text ?? chunk.content ?? chunk.chunk ?? ''
+          const newText = toDisplayText(
+            chunk.delta ?? chunk.text ?? chunk.content ?? chunk.chunk,
+          )
           if (newText) {
             markActivity()
             const accumulated = fullReplace
@@ -542,16 +792,16 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
           break
         }
         case 'thinking': {
-          const thinking =
-            (payload as { text?: string; thinking?: string }).text ??
-            (payload as { thinking?: string }).thinking ??
-            ''
+          const thinking = toDisplayText(
+            (payload as { text?: unknown; thinking?: unknown }).text ??
+              (payload as { thinking?: unknown }).thinking,
+          )
           // Drop server-side keepalive placeholders that came in as 'thinking'
           // before the dedicated hb_signal event existed. These are not real
           // model thinking and would otherwise pollute the TUI activity card.
           const isKeepalivePlaceholder =
             typeof thinking === 'string' &&
-            /^still\s+working[\.\u2026]*\s*$/i.test(thinking.trim())
+            /^still\s+working[.\u2026]*\s*$/i.test(thinking.trim())
           if (isKeepalivePlaceholder) break
           if (thinking) {
             markActivity()
@@ -570,10 +820,8 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
         case 'tool': {
           markActivity()
           {
-            const toolName =
-              typeof payload.name === 'string' ? payload.name : 'tool'
-            const phase =
-              typeof payload.phase === 'string' ? payload.phase : 'calling'
+            const toolName = toDisplayText(payload.name).trim() || 'tool'
+            const phase = toDisplayText(payload.phase).trim() || 'calling'
             const isMemory = /memory|remember|recall|save_memory/i.test(
               toolName,
             )
@@ -598,18 +846,15 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
           }
           processStoreEvent({
             type: 'tool',
-            phase:
-              typeof payload.phase === 'string' ? payload.phase : 'calling',
-            name: typeof payload.name === 'string' ? payload.name : 'tool',
+            phase: toDisplayText(payload.phase).trim() || 'calling',
+            name: toDisplayText(payload.name).trim() || 'tool',
             toolCallId:
               typeof payload.toolCallId === 'string'
                 ? payload.toolCallId
                 : undefined,
             args: payload.args,
-            preview:
-              typeof payload.preview === 'string' ? payload.preview : undefined,
-            result:
-              typeof payload.result === 'string' ? payload.result : undefined,
+            preview: toDisplayText(payload.preview).trim() || undefined,
+            result: toDisplayText(payload.result).trim() || undefined,
             runId: activeRunIdRef.current ?? undefined,
             sessionKey: activeSessionKeyRef.current,
             transport: 'send-stream',
@@ -620,17 +865,9 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
         case 'artifact': {
           markActivity()
           const title =
-            typeof payload.title === 'string' && payload.title.trim()
-              ? payload.title.trim()
-              : 'Artifact created'
-          const kind =
-            typeof payload.kind === 'string' && payload.kind.trim()
-              ? payload.kind.trim()
-              : 'artifact'
-          const path =
-            typeof payload.path === 'string' && payload.path.trim()
-              ? payload.path.trim()
-              : ''
+            toDisplayText(payload.title).trim() || 'Artifact created'
+          const kind = toDisplayText(payload.kind).trim() || 'artifact'
+          const path = toDisplayText(payload.path).trim()
           pushActivity({
             type: 'artifact',
             time: new Date().toLocaleTimeString(),
@@ -641,10 +878,7 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
             phase: 'complete',
             name: `artifact:${kind}`,
             result: path ? `${title} — ${path}` : title,
-            preview:
-              typeof payload.preview === 'string' && payload.preview.trim()
-                ? payload.preview.trim()
-                : undefined,
+            preview: toDisplayText(payload.preview).trim() || undefined,
             // Preserve the structured artifact metadata so the chat renderer
             // can show a first-class artifact card instead of degrading the
             // event to a generic tool row. See #295.
@@ -690,24 +924,13 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
           break
         }
         case 'done': {
-          const doneState = (payload as { state?: string }).state
-          const errorMessage = (payload as { errorMessage?: string })
-            .errorMessage
+          const errorMessage = doneStreamErrorMessage(payload)
           pushActivity({
             type: 'assistant_complete',
             time: new Date().toLocaleTimeString(),
-            text: doneState === 'error' ? `Error: ${errorMessage}` : 'Complete',
+            text: errorMessage ? `Error: ${errorMessage}` : 'Complete',
           })
-          processStoreEvent({
-            type: 'done',
-            state: doneState ?? 'final',
-            errorMessage,
-            message: payload.message as Record<string, unknown> | undefined,
-            runId: activeRunIdRef.current ?? undefined,
-            sessionKey: activeSessionKeyRef.current,
-            transport: 'send-stream',
-          })
-          if (doneState === 'error' && errorMessage) {
+          if (errorMessage) {
             markFailed(errorMessage)
             break
           }
@@ -729,7 +952,8 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
             break
           }
           const errorMessage =
-            (payload as { message?: string }).message ?? 'Stream error'
+            toDisplayText(payload.message ?? payload.error).trim() ||
+            'Stream error'
           markFailed(errorMessage)
           break
         }
@@ -750,16 +974,11 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
           break
         }
         case 'close': {
-          if (fullTextRef.current) {
+          const outcome = terminalStreamClosureOutcome(fullTextRef.current)
+          if (outcome.type === 'complete') {
             finishStream()
-          } else if (
-            lifecyclePhaseRef.current === 'accepted' ||
-            lifecyclePhaseRef.current === 'active' ||
-            lifecyclePhaseRef.current === 'handoff'
-          ) {
-            transitionToHandoff()
           } else {
-            markFailed('Hermes Agent connection closed')
+            markFailed(outcome.error)
           }
           break
         }
@@ -918,6 +1137,7 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
 
         const decoder = new TextDecoder()
         let buffer = ''
+        let shouldStopReading = false
 
         // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- runtime safety
         while (true) {
@@ -929,7 +1149,12 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
           // streamGenerationRef has been bumped; this loop's reads are now
           // for an aborted/superseded stream and must not dispatch events.
           // See #297.
-          if (streamGenerationRef.current !== myGeneration) {
+          if (
+            !isCurrentStreamGeneration(
+              streamGenerationRef.current,
+              myGeneration,
+            )
+          ) {
             try {
               await reader.cancel()
             } catch {
@@ -948,7 +1173,13 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
             // Re-check between events as well — a single read() can yield a
             // batch of buffered events; if a new stream started mid-batch,
             // the rest of this batch must be dropped.
-            if (streamGenerationRef.current !== myGeneration) break
+            if (
+              !isCurrentStreamGeneration(
+                streamGenerationRef.current,
+                myGeneration,
+              )
+            )
+              break
 
             const lines = eventBlock.split('\n')
             let currentEvent = ''
@@ -964,6 +1195,12 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
               }
             }
 
+            if (isDoneSseData(currentData)) {
+              finishStream()
+              shouldStopReading = true
+              break
+            }
+
             if (!currentEvent || !currentData) continue
             try {
               processEvent(currentEvent, JSON.parse(currentData))
@@ -971,29 +1208,62 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
               // Ignore invalid SSE data.
             }
           }
+
+          if (shouldStopReading) {
+            try {
+              await reader.cancel()
+            } catch {
+              // Reader may already be closed; safe to ignore.
+            }
+            break
+          }
         }
 
-        const lifecyclePhase = lifecyclePhaseRef.current as StreamLifecyclePhase
-        if (!finishedRef.current && lifecyclePhase !== 'handoff') {
+        if (
+          !isCurrentStreamGeneration(streamGenerationRef.current, myGeneration)
+        ) {
+          return
+        }
+
+        const closureOutcome = terminalStreamClosureOutcome(fullTextRef.current)
+        if (closureOutcome.type === 'complete') {
           finishStream()
+        } else {
+          markFailed(closureOutcome.error)
         }
       } catch (err) {
         if ((err as Error).name === 'AbortError') {
+          if (
+            !isCurrentStreamGeneration(
+              streamGenerationRef.current,
+              myGeneration,
+            )
+          ) {
+            return
+          }
           eventSourceRef.current = null
-          clearHandoffTimer()
+          lifecyclePhaseRef.current = 'idle'
+          clearTerminalVisualState()
           clearSendStreamRun()
+          thinkingRef.current = ''
+          stepUsageRef.current = {}
           setState((prev) => ({
             ...prev,
-            isStreaming: false,
+            ...terminalStreamingState({ reason: 'abort' }),
           }))
           onAbort?.()
           return
         }
-        const errorMessage = err instanceof Error ? err.message : String(err)
+        const errorMessage =
+          err instanceof Error
+            ? err.message
+            : toDisplayText(err).trim() || 'Stream request failed'
         markFailed(errorMessage)
       }
     },
     [
+      clearSendStreamRun,
+      clearTerminalVisualState,
       finishStream,
       markAccepted,
       markFailed,
@@ -1017,12 +1287,7 @@ export function useStreamingMessage(options: UseStreamingMessageOptions = {}) {
 
   const resetStreaming = useCallback(() => {
     cancelStreaming()
-    setState({
-      isStreaming: false,
-      streamingMessageId: null,
-      streamingText: '',
-      error: null,
-    })
+    setState(terminalStreamingState({ reason: 'abort' }))
   }, [cancelStreaming])
 
   return {

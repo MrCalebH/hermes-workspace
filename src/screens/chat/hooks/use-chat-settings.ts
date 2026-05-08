@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 
-import { readError } from '../utils'
+import { readError, toDisplayText } from '../utils'
 import type { PathsPayload } from '../types'
 import { writeTextToClipboard } from '@/lib/clipboard'
 
@@ -30,13 +30,17 @@ export function useChatSettings() {
         storePath?: string
       }
       setPaths({
-        agentId: String(data.agentId ?? 'main'),
-        stateDir: String(data.stateDir ?? ''),
-        sessionsDir: String(data.sessionsDir ?? ''),
-        storePath: String(data.storePath ?? ''),
+        agentId: toDisplayText(data.agentId).trim() || 'main',
+        stateDir: toDisplayText(data.stateDir).trim(),
+        sessionsDir: toDisplayText(data.sessionsDir).trim(),
+        storePath: toDisplayText(data.storePath).trim(),
       })
     } catch (err) {
-      setPathsError(err instanceof Error ? err.message : String(err))
+      setPathsError(
+        err instanceof Error
+          ? err.message
+          : toDisplayText(err).trim() || 'Failed to load settings paths',
+      )
     } finally {
       setPathsLoading(false)
     }
