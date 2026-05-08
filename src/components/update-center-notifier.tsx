@@ -12,6 +12,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
+import {
+  NOTES_SEEN_KEY,
+  nextVisibleReleaseNotesAfterStatusPoll,
+  shouldOpenReleaseNotes,
+} from './update-center-notifier-state'
 
 type ProductId = 'workspace' | 'agent'
 type ProductUpdateStatus = {
@@ -68,7 +73,6 @@ type Notes = {
 const CHECK_INTERVAL_MS = 30 * 60 * 1000
 const DISMISS_PREFIX = 'hermes-update-v2-dismissed:'
 const NOTES_KEY = 'hermes-update-v2-release-notes'
-const NOTES_SEEN_KEY = 'hermes-update-v2-release-notes-seen'
 
 function shortSha(value: string | null | undefined): string {
   return value ? value.slice(0, 7) : 'unknown'
@@ -117,7 +121,7 @@ function readNotes(): Notes | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as Notes
     if (!parsed?.id || !Array.isArray(parsed.sections)) return null
-    if (localStorage.getItem(NOTES_SEEN_KEY) === parsed.id) return null
+    if (!shouldOpenReleaseNotes(parsed)) return null
     return parsed
   } catch {
     return null
@@ -144,7 +148,6 @@ export function UpdateCenterNotifier() {
         values.add(localStorage.getItem(key) || '')
     }
     setDismissed(values)
-    setNotes(readNotes())
   }, [])
 
   const { data } = useQuery({
@@ -162,7 +165,11 @@ export function UpdateCenterNotifier() {
   useEffect(() => {
     if (!data?.pendingReleaseNotes?.length) return
     const stored = storeNotes(data.pendingReleaseNotes)
-    if (stored) setNotes((current) => current ?? stored)
+    if (stored) {
+      setNotes((current) =>
+        nextVisibleReleaseNotesAfterStatusPoll(current, stored),
+      )
+    }
   }, [data?.pendingReleaseNotes])
 
   const visibleProducts = useMemo(() => {
